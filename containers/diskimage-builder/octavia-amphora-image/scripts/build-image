@@ -22,10 +22,13 @@ elif [[ ${AMPHORA_BUILD_METHOD:-minimal} == source-image ]]; then
     export DIB_LOCAL_IMAGE=${DIB_LOCAL_IMAGE:-/source-image/centos-source.qcow2}
     test -s "${DIB_LOCAL_IMAGE}"
     export DIB_LOCAL_ELEMENTS_PATH=${DIB_LOCAL_ELEMENTS_PATH:-/source-image/elements}
-    # Only the default Containerfile supplies the frozen RPM repository.
-    # Keep the older independent source-image variant's behavior unchanged.
+    # Only the default Containerfile supplies the frozen RPM repository and
+    # the pre-built wheels. Keep the older independent source-image
+    # variant's behavior unchanged.
     if [[ ${AMPHORA_OFFLINE_RPMS:-0} == 1 ]]; then
         export DIB_LOCAL_ELEMENTS="${DIB_LOCAL_ELEMENTS:+${DIB_LOCAL_ELEMENTS} }amphora-s2i"
+        export DIB_AMPHORA_WHEELS_DIR=${DIB_AMPHORA_WHEELS_DIR:-/source-image/wheels}
+        export DIB_AMPHORA_CONSTRAINTS_FILE=/amphora-upper-constraints.txt
     fi
     export DIB_BIND_MOUNTS=1 DIB_NO_TMPFS=1
     export DIB_REPOLOCATION_amphora_agent=/src/octavia

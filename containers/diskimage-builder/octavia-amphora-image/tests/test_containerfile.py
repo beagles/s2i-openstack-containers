@@ -72,7 +72,7 @@ class ContainerfileTest(unittest.TestCase):
             self.assertIn(f"--find-links=/wheels/{directory}", command)
         self.assertIn("COPY ${AMPHORA_CONSTRAINTS_FILE} /amphora-upper-constraints.txt",
                       INSTRUCTIONS)
-        wheels_stage = re.search(r"FROM [^\n]+ AS wheels\n(.*?)\nFROM [^\n]+ AS tooling",
+        wheels_stage = re.search(r"FROM [^\n]+ AS wheels\n(.*?)\nFROM [^\n]+ AS ",
                                  CONTAINERFILE, re.DOTALL).group(1)
         self.assertIn("COPY src/ /src/", wheels_stage)
         self.assertNotIn("COPY octavia-amphora-image/src/octavia/", wheels_stage)

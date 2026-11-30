@@ -43,16 +43,17 @@ trap 'rm -rf "${scratch}"' EXIT
 rm -f "${output_dir}/${IMAGE_NAME}.qcow2"
 mkdir "${scratch}/config"
 export IMAGE_NAME AMPHORA_SMOKE AMPHORA_BUILD_METHOD AMPHORA_IMAGE_SIZE AMPHORA_OFFLINE_RPMS
-# Shell-quote values so proxy credentials cannot become guest shell commands.
+# Shell-quote values so a setting cannot become a guest shell command.
+# Proxy settings are deliberately not forwarded: the guest has no network
+# device, so a build that needs an asset which is not on the input disk
+# fails instead of fetching it.
 python3 - "${scratch}/config/build.env" <<'PY'
 import os
 import shlex
 import sys
 
 names = ("IMAGE_NAME", "AMPHORA_SMOKE", "AMPHORA_BUILD_METHOD", "AMPHORA_IMAGE_SIZE",
-         "AMPHORA_OFFLINE_RPMS",
-         "http_proxy", "https_proxy", "no_proxy",
-         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
+         "AMPHORA_OFFLINE_RPMS")
 with open(sys.argv[1], "w") as stream:
     for name in names:
         if name in os.environ:
@@ -77,8 +78,7 @@ timeout --signal=TERM --kill-after=30s "${AMPHORA_TIMEOUT}" \
       -drive "file=${scratch}/work.ext4,format=raw,if=virtio" \
       -drive "file=${scratch}/config.ext4,format=raw,if=virtio,readonly=on" \
       "${source_drive[@]}" \
-      -netdev user,id=net0,restrict=off \
-      -device virtio-net-pci,netdev=net0,romfile=
+      -nic none
 qemu_status=$?
 set -e
 

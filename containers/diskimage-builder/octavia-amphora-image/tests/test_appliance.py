@@ -104,13 +104,24 @@ class ApplianceRunnerTest(unittest.TestCase):
         self.assertEqual(self.run_appliance("--smoke").returncode, 0)
         self.assertIn("export AMPHORA_SMOKE=1\n", self.config.read_text())
 
-    def test_proxy_values_are_shell_quoted(self):
+    def test_guest_has_no_network_device_and_no_proxy_settings(self):
         value = "http://user:p'ass;$(exit 9)@proxy:3128"
-        result = self.run_appliance(https_proxy=value)
+        result = self.run_appliance(https_proxy=value, HTTPS_PROXY=value)
         self.assertEqual(result.returncode, 0, result.stderr)
-        check = subprocess.run(["bash", "-c", 'source "$1"; printf %s "$https_proxy"',
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+        args = next(args for tool, args in calls if tool == "qemu-system-x86_64")
+        self.assertIn("-nic", args)
+        self.assertEqual(args[args.index("-nic") + 1], "none")
+        self.assertFalse([arg for arg in args if "netdev" in arg])
+        self.assertFalse([line for line in self.config.read_text().splitlines()
+                          if "proxy" in line.split("=", 1)[0].lower()])
+
+    def test_selected_settings_are_shell_quoted(self):
+        result = self.run_appliance(IMAGE_NAME="amphora-x64-haproxy")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        check = subprocess.run(["bash", "-c", 'source "$1"; printf %s "$IMAGE_NAME"',
                                 "bash", str(self.config)], capture_output=True, text=True)
-        self.assertEqual(check.stdout, value)
+        self.assertEqual(check.stdout, "amphora-x64-haproxy")
 
     def test_source_image_is_a_fourth_readonly_drive(self):
         source = self.root / "source-image.ext4"

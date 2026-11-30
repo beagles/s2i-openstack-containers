@@ -1,0 +1,40 @@
+#!/bin/bash
+# dib-lint: disable=safe_sudo
+# All paths passed to sudo are built from $TMP_MOUNT_PATH below.
+# Copy the pre-built wheels and the amphora constraints file into the
+# chroot, so that the pip installs the Octavia elements run (the amphora
+# agent and its dependencies) resolve from local wheels. The guest has no
+# network device, so an element that needs a package which was not built in
+# the Containerfile fails here instead of fetching it.
+#
+# This script runs OUTSIDE the chroot during the extra-data phase, with
+# $TMP_MOUNT_PATH pointing to the chroot filesystem on the host.
+
+if [ "${DIB_DEBUG_TRACE:-0}" -gt 0 ]; then
+    set -x
+fi
+set -eu
+set -o pipefail
+
+WHEELS_DIR="${DIB_AMPHORA_WHEELS_DIR:-/wheels}"
+CONSTRAINTS="${DIB_AMPHORA_CONSTRAINTS_FILE:-/amphora-upper-constraints.txt}"
+
+if [ ! -d "${WHEELS_DIR}/deps" ]; then
+    echo "ERROR: no wheels found at ${WHEELS_DIR}." >&2
+    echo "The build stage must prepare the amphora dependency wheels and" >&2
+    echo "the runner must place them on the build input disk." >&2
+    exit 1
+fi
+
+echo "Copying pre-built wheels into chroot"
+sudo mkdir -p "${TMP_MOUNT_PATH}/tmp/wheels"
+sudo cp -a "${WHEELS_DIR}/." "${TMP_MOUNT_PATH}/tmp/wheels/"
+
+# The location the amphora agent install scripts expect, which replaces the
+# requirements repository clone that source-repositories would do.
+if [ -f "${CONSTRAINTS}" ]; then
+    echo "Copying constraints file into chroot"
+    sudo mkdir -p "${TMP_MOUNT_PATH}/tmp/requirements"
+    sudo cp "${CONSTRAINTS}" \
+        "${TMP_MOUNT_PATH}/tmp/requirements/upper-constraints.txt"
+fi

@@ -48,10 +48,16 @@ checkout. Unlike EDPM's `--no-deps -r` lockfile pass, the dependency-wheel step
 resolves the actual source-wheel dependency closure under those constraints.
 This also captures requirements absent from the reduced lockfile. Tooling
 installation uses `--no-index`, so missing wheels fail rather than silently
-fetching packages. These wheels are for DIB, not Octavia's agent; DIB installs
-the latter inside the target using the full guest constraints.
-Wheel preparation and the target's Python agent installation still require
-package repository access. Target RPM resolution is offline, as described below.
+fetching packages. These wheels are for DIB itself. The amphora agent's own
+dependencies are built separately in the `target_wheels` stage, under the
+full guest constraints, and handed to the guest on the input disk; the
+`amphora-s2i` element copies them into the chroot and sets `PIP_NO_INDEX`,
+exactly as `ipa-s2i` does. The agent itself is installed by DIB from the
+pinned Octavia checkout.
+
+Only wheel preparation needs package repository access, and it happens in
+the outer container build. The guest is booted with `-nic none`, so neither
+RPM nor Python resolution inside it can reach a network.
 
 No stage specifies `USER`: build and runtime users are inherited from the
 base or supplied by the container platform. RPM installation still needs the
@@ -201,11 +207,17 @@ following validation results; they are not full-build validation of the current
 Both the packaged and source-built QEMU paths have passed the appliance smoke
 test under rootless Podman with SELinux and the default seccomp policy enabled,
 including a repeat run using `podman run --cap-drop=all` with no device mounts.
-The full amphora build has also completed under rootless Podman, producing a
+A full amphora build has completed under rootless Podman, producing a
 roughly 517 MiB qcow2 (about 1.9 GiB virtual disk); extraction, both SHA256 files,
 and `qemu-img check` passed. A local TCG build took approximately 26 minutes;
 timings and artifact sizes depend on packages and builder resources. These
 checks alone do not validate amphora service health against an Octavia controller.
+
+**That build predates the removal of the guest network device.** It ran with
+QEMU user networking available as a fallback for the target's Python
+installs. A full build of the offline configuration described above has not
+completed yet; any asset the elements expect but the input disk does not
+carry now fails the build instead of being downloaded.
 The resulting disk has also booted through GRUB and the CentOS kernel to a
 serial login prompt and completed cloud-init under source-built QEMU/TCG with
 all outer-container capabilities dropped. That boot test used a temporary
@@ -229,12 +241,12 @@ during `os_source`; DIB later resolves them from the frozen local repository.
 The wrapper uses DIB's CentOS 10 element family, matching the current base's
 EL10 package repositories. OS identity files are inherited, not rewritten:
 the UBI-based `openstack-base` reports RHEL, not CentOS.
-Use `--no-cache` to rebuild against current repositories. Standard HTTP/HTTPS
-proxy and no-proxy variables are explicitly passed into the appliance; the
-rest of the container environment is not inherited. A proxy must be reachable
-from QEMU's userspace network (guest `127.0.0.1` is not the outer container).
-The source checkouts, constraints, and tooling-stage CA trust are copied into
-the appliance; transient builder secret/config mounts are not automatically
+Use `--no-cache` to rebuild against current repositories. Proxy variables are
+not passed into the appliance, and nothing else from the container
+environment is inherited either: only the explicitly selected build settings
+are written to the configuration disk. The guest has no network device, so a
+proxy would have nothing to reach. The source checkouts and constraints are
+copied into the appliance; transient builder secret/config mounts are not
 forwarded. No SSH server or inbound forwarded port is used.
 
 ## Extract

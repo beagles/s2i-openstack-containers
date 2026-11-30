@@ -128,6 +128,25 @@ RUN for pkg in /src/*/ /src/overrides/*/; do \
 RUN pip3 wheel --no-cache-dir -c /tmp/build-constraints.txt \
       --find-links=/wheels/pkgs --wheel-dir=/wheels/deps /wheels/pkgs/*.whl
 
+# Python dependencies of the amphora agent, prepared here so that the
+# guest, which has no network device, can install them. This mirrors the
+# wheel handover in elements/ipa-s2i: the agent itself is installed by DIB
+# from the pinned Octavia checkout, these are the packages it imports.
+# They are resolved under the full upstream amphora constraints, which are
+# deliberately a different set from the reduced DIB tooling lockfile.
+FROM wheels AS target_wheels
+ARG SOURCE_VERSION_STREAM=master
+ARG AMPHORA_CONSTRAINTS_FILE=upper-constraints.txt.${SOURCE_VERSION_STREAM}
+COPY ${AMPHORA_CONSTRAINTS_FILE} /amphora-upper-constraints.txt
+COPY octavia-amphora-image/src/octavia/requirements.txt /tmp/octavia-requirements.txt
+# pip, setuptools and wheel are included because the Octavia elements create
+# virtualenvs inside the chroot, where PIP_NO_INDEX is in force.
+RUN pip3 wheel --no-cache-dir -c /amphora-upper-constraints.txt \
+      --wheel-dir=/target-wheels/deps \
+      -r /tmp/octavia-requirements.txt pip setuptools wheel && \
+    mkdir -p /target-wheels/pkgs && \
+    rm /tmp/octavia-requirements.txt
+
 FROM ${BASE_IMAGE} AS tooling
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG SOURCE_VERSION_STREAM=master
@@ -224,10 +243,12 @@ WORKDIR /build
 RUN chmod 0755 /copy_out.sh && sha256sum centos-source.qcow2 > "${CHECKSUM_FILE}"
 ENTRYPOINT ["/copy_out.sh"]
 
-# Transport the source qcow2 and the scoped CentOS element override on a
+# Transport the source qcow2, the elements and the target wheels on a
 # separate read-only disk, not in the appliance RAM or its build-tool root.
+# Everything the guest is allowed to consume is on this disk.
 FROM source AS inputs
 COPY octavia-amphora-image/elements/ /source-input/elements/
+COPY --from=target_wheels /target-wheels/ /source-input/wheels/
 RUN cp /build/centos-source.qcow2 /source-input/centos-source.qcow2 && \
     size=$(du -sk /source-input | cut -f1) && \
     truncate -s "$((size + 131072))K" /appliance/source-image.ext4 && \

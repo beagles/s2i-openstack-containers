@@ -32,13 +32,12 @@ mkdir -p /dev/pts /run /work
 mount -t devpts devpts /dev/pts
 mount -t tmpfs tmpfs /run
 chmod 1777 /tmp /var/tmp
-modprobe virtio_net
 modprobe loop
 modprobe dm_mod
 mount /dev/vdb /work
 
 # A third, read-only disk transports configuration without QEMU command-line
-# interpolation. It contains only explicitly selected build/proxy settings.
+# interpolation. It contains only explicitly selected build settings.
 mkdir -p /run/amphora-config
 mount -o ro /dev/vdc /run/amphora-config
 source /run/amphora-config/build.env
@@ -48,17 +47,10 @@ if [[ ${AMPHORA_BUILD_METHOD:-minimal} == source-image ]]; then
     mount -o ro /dev/vdd /source-image
 fi
 
+# The appliance is booted with -nic none, so loopback is all there is.
+# Nothing here configures an address or a resolver: every input the build
+# is allowed to use is on the read-only input disk.
 ip link set lo up
-for iface in /sys/class/net/*; do
-    iface=${iface##*/}
-    [[ ${iface} == lo ]] && continue
-    ip link set "${iface}" up
-    ip addr add 10.0.2.15/24 dev "${iface}"
-    ip route add default via 10.0.2.2
-    break
-done
-rm -f /etc/resolv.conf
-printf 'nameserver 10.0.2.3\n' > /etc/resolv.conf
 
 # No udev daemon: use DIB's existing container-aware mapper-node creation.
 touch /.dockerenv
