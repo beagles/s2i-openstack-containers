@@ -10,18 +10,11 @@ A local source qcow2 is assembled from that filesystem and passed as
 No GenericCloud qcow2 is downloaded. The appliance is built in the same
 Containerfile; a separately published appliance image is not required.
 
-See [SOURCE-IMAGE.md](SOURCE-IMAGE.md) for source-disk details and the older,
-two-step [`Containerfile.source-image`](Containerfile.source-image) variant,
-which uses an independent CentOS container as its OS source.
-
-For the **native ublk comparison**, use [`Containerfile.ublk`](Containerfile.ublk)
-and see [UBLK.md](UBLK.md). That experimental variant has different host/device
-requirements; the capability-free validation below applies only to the QEMU path.
-Its native smoke build passes. The original full build is blocked at guest
-SELinux labeling on this host; the explicit `AMPHORA_SELINUX=disabled` build
-argument now disables guest SELinux and skips offline relabeling. Full-image
-build/boot validation of that option is pending; no native amphora qcow2 has
-been produced.
+See [SOURCE-IMAGE.md](SOURCE-IMAGE.md) for how the source disk is assembled
+and why the OS content reaches DIB as a qcow2 rather than as EDPM's
+filesystem tarball. [AMPHORA-BUILD-APPROACHES.md](AMPHORA-BUILD-APPROACHES.md)
+records the spike that compared this QEMU appliance with a native ublk
+backend, which was not adopted.
 
 ## Sources and constraints
 

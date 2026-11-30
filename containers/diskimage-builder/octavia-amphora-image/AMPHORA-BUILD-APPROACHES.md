@@ -1,10 +1,11 @@
 # Octavia amphora image build: QEMU appliance vs. native ublk
 
-For an alternative **source-image input** to the QEMU build, see
-[SOURCE-IMAGE.md](SOURCE-IMAGE.md) and `Containerfile.source-image`. That
-variant prepares a local CentOS qcow2 and invokes Octavia's wrapper with
-`DIB_LOCAL_IMAGE`; it changes OS sourcing, not the device/isolation backend
-compared below.
+**Historical record.** This is the spike that chose the QEMU appliance. The
+ublk variant was not adopted and its Containerfile, elements and tooling
+have been removed; see the git history for them. The QEMU appliance is the
+only supported build, and it follows the EDPM reference image (see
+[README.md](README.md)). For how the OS content reaches DIB, see
+[SOURCE-IMAGE.md](SOURCE-IMAGE.md).
 
 Spike summary comparing two ways of running diskimage-builder (DIB) **inside a
 container build** to produce an Octavia amphora image
@@ -17,8 +18,8 @@ DIB pin from `../sources.txt` (commit `cfcf54b`), the pinned Octavia
 
 | | QEMU appliance | Native ublk |
 | --- | --- | --- |
-| Containerfile | `Containerfile` | `Containerfile.ublk` |
-| Details | `README.md` | `UBLK.md` |
+| Containerfile | `Containerfile` | `Containerfile.ublk` (removed) |
+| Details | `README.md` | `UBLK.md` (removed) |
 | Status | **Works end to end** | **No amphora produced** (smoke only) |
 
 ## Background
