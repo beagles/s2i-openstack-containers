@@ -1,0 +1,77 @@
+#!/bin/bash
+# dib-lint: disable=safe_sudo
+# All paths passed to sudo are built from $TMP_MOUNT_PATH below.
+# Make the RPM repository collected in the os_source build stage the only
+# repository available inside the chroot.
+#
+# The source filesystem is the equivalent of a cloud image, so the Octavia
+# elements still ask the package manager to install their own package
+# lists. Pointing dnf exclusively at the local repository keeps the build
+# offline and lets those requests be satisfied from the frozen package set
+# collected from bindeps.txt instead of from the CentOS repositories the
+# upstream amphora build reaches over the network.
+#
+# This script runs OUTSIDE the chroot during the extra-data phase, with
+# $TMP_MOUNT_PATH pointing to the chroot filesystem on the host.
+
+if [ "${DIB_DEBUG_TRACE:-0}" -gt 0 ]; then
+    set -x
+fi
+set -eu
+set -o pipefail
+
+REPO_DIR="${DIB_AMPHORA_REPO_DIR:-/var/cache/amphora-repo}"
+TARGET_REPOS_DIR="${TMP_MOUNT_PATH}/etc/yum.repos.d"
+DNF_CONF="${TMP_MOUNT_PATH}/etc/dnf/dnf.conf"
+
+if [ ! -f "${TMP_MOUNT_PATH}${REPO_DIR}/repodata/repomd.xml" ]; then
+    echo "ERROR: local RPM repository not found at ${REPO_DIR} in the image." >&2
+    echo "The os_source stage must collect the RPMs listed in bindeps.txt" >&2
+    echo "into ${REPO_DIR} and run createrepo_c on them." >&2
+    exit 1
+fi
+
+# Move the distribution repository configuration out of the way. It is
+# restored by cleanup.d/05-restore-yum-repos so that the image keeps its
+# upstream repository configuration without influencing this build.
+if [ -d "${TARGET_REPOS_DIR}" ]; then
+    sudo mv -T "${TARGET_REPOS_DIR}" "${TARGET_REPOS_DIR}.amphora-s2i-orig"
+fi
+sudo mkdir -p "${TARGET_REPOS_DIR}"
+
+# The RPMs are collected from the same repositories that build the
+# os_source image, and the repository configuration used there disables GPG
+# checking as well, so it is not re-enabled for the local copy.
+sudo tee "${TARGET_REPOS_DIR}/amphora-local.repo" > /dev/null << EOF
+[amphora-local]
+name=amphora-x64-haproxy image build packages
+baseurl=file://${REPO_DIR}
+enabled=1
+gpgcheck=0
+metadata_expire=-1
+skip_if_unavailable=0
+EOF
+
+# Octavia's elements also call dnf directly rather than through
+# install-packages, and a direct call can be given its own --setopt or
+# repository directory. Make the isolation a property of the chroot's dnf
+# configuration too, and require every transaction to resolve completely.
+# cleanup.d/05-restore-yum-repos puts the original configuration back.
+if [ -f "${DNF_CONF}" ]; then
+    sudo cp -p "${DNF_CONF}" "${TMP_MOUNT_PATH}${REPO_DIR}/dnf.conf.original"
+    sudo python3 - "${DNF_CONF}" << 'PY'
+import configparser
+import sys
+
+path = sys.argv[1]
+config = configparser.ConfigParser(interpolation=None)
+config.read(path)
+if not config.has_section("main"):
+    config.add_section("main")
+config.set("main", "reposdir", "/etc/yum.repos.d")
+config.set("main", "skip_if_unavailable", "False")
+config.set("main", "strict", "True")
+with open(path, "w") as stream:
+    config.write(stream)
+PY
+fi

@@ -31,13 +31,13 @@ class ContainerfileTest(unittest.TestCase):
 
     def test_collects_full_rpm_closure_and_requires_it_for_the_build(self):
         command = next(line for line in INSTRUCTIONS
-                       if "--destdir=/opt/amphora-rpms" in line)
+                       if "--destdir=/var/cache/amphora-repo" in line)
         self.assertIn("--resolve --alldeps", command)
         self.assertIn("--installroot=/tmp/amphora-rpm-root", command)
-        self.assertIn("--downloadonly --downloaddir=/opt/amphora-rpms", command)
+        self.assertIn("--downloadonly --downloaddir=/var/cache/amphora-repo", command)
         self.assertIn("dnf -y --setopt=install_weak_deps=False --downloadonly", command)
         self.assertIn("/tmp/bindeps.txt", command)
-        self.assertIn("createrepo_c --quiet /opt/amphora-rpms", command)
+        self.assertIn("createrepo_c --quiet /var/cache/amphora-repo", command)
         self.assertIn(
             "RUN AMPHORA_BUILD_METHOD=source-image AMPHORA_OFFLINE_RPMS=1 run-amphora-appliance",
             INSTRUCTIONS)

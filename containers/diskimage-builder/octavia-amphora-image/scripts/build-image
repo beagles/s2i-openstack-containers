@@ -25,7 +25,7 @@ elif [[ ${AMPHORA_BUILD_METHOD:-minimal} == source-image ]]; then
     # Only the default Containerfile supplies the frozen RPM repository.
     # Keep the older independent source-image variant's behavior unchanged.
     if [[ ${AMPHORA_OFFLINE_RPMS:-0} == 1 ]]; then
-        export DIB_LOCAL_ELEMENTS="${DIB_LOCAL_ELEMENTS:+${DIB_LOCAL_ELEMENTS} }amphora-rpm-repo"
+        export DIB_LOCAL_ELEMENTS="${DIB_LOCAL_ELEMENTS:+${DIB_LOCAL_ELEMENTS} }amphora-s2i"
     fi
     export DIB_BIND_MOUNTS=1 DIB_NO_TMPFS=1
     export DIB_REPOLOCATION_amphora_agent=/src/octavia

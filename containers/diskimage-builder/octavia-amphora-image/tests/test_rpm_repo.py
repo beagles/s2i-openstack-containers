@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ELEMENT = ROOT / "source-image-elements/amphora-rpm-repo"
+ELEMENT = ROOT / "elements/amphora-s2i"
 # The Containerfile installs only the section above this marker and collects
 # the whole inventory into the offline repository.
 ELEMENT_MARKER = "# === Requested by elements"
@@ -36,47 +36,65 @@ BASELINE = read_inventory(baseline_only=True)
 
 
 class RpmRepoTest(unittest.TestCase):
+    """The element runs outside the chroot, with $TMP_MOUNT_PATH and sudo."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="amphora-rpm-test-")
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.repo = self.root / "opt/amphora-rpms"
+        self.root = Path(self.tmp.name) / "chroot"
+        self.repo = self.root / "var/cache/amphora-repo"
         (self.repo / "repodata").mkdir(parents=True)
         (self.repo / "repodata/repomd.xml").write_text("test metadata")
+        self.repos_dir = self.root / "etc/yum.repos.d"
+        self.repos_dir.mkdir(parents=True)
+        self.remote = self.repos_dir / "remote.repo"
+        self.remote.write_text("[remote]\nbaseurl=https://example.invalid\n")
         self.dnf = self.root / "etc/dnf/dnf.conf"
         self.dnf.parent.mkdir(parents=True)
         self.original = "[main]\ngpgcheck=1\nreposdir=/etc/yum.repos.d\n"
         self.dnf.write_text(self.original)
+        # DIB provides sudo; the tests only need the command to run.
+        binary = Path(self.tmp.name) / "bin"
+        binary.mkdir()
+        sudo = binary / "sudo"
+        sudo.write_text('#!/bin/sh\nexec "$@"\n')
+        sudo.chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{binary}:{os.environ['PATH']}",
+                        TMP_MOUNT_PATH=str(self.root))
+
+    def run_script(self, name):
+        return subprocess.run(["bash", str(ELEMENT / name)], env=self.env,
+                              capture_output=True, text=True)
 
     def configure(self):
-        return subprocess.run(
-            ["bash", str(ELEMENT / "pre-install.d/00-00-amphora-rpm-repo"),
-             str(self.root)], capture_output=True, text=True)
+        return self.run_script("extra-data.d/05-local-repo")
 
     def test_isolates_direct_dnf_calls_without_touching_original_repos(self):
-        remote = self.root / "etc/yum.repos.d/remote.repo"
-        remote.parent.mkdir()
-        remote.write_text("[remote]\nbaseurl=https://example.invalid\n")
         result = self.configure()
         self.assertEqual(result.returncode, 0, result.stderr)
         config = configparser.ConfigParser()
         config.read(self.dnf)
-        self.assertEqual(config["main"]["reposdir"], "/etc/amphora-rpm-repos.d")
+        self.assertEqual(config["main"]["reposdir"], "/etc/yum.repos.d")
         self.assertFalse(config["main"].getboolean("skip_if_unavailable"))
         self.assertTrue(config["main"].getboolean("strict"))
+        self.assertEqual([path.name for path in self.repos_dir.iterdir()],
+                         ["amphora-local.repo"])
         repo_config = configparser.ConfigParser()
-        repo_config.read(self.root / "etc/amphora-rpm-repos.d/amphora-local.repo")
+        repo_config.read(self.repos_dir / "amphora-local.repo")
         self.assertEqual(repo_config.sections(), ["amphora-local"])
         self.assertEqual(repo_config["amphora-local"]["baseurl"],
-                         "file:///opt/amphora-rpms")
+                         "file:///var/cache/amphora-repo")
         self.assertFalse(repo_config["amphora-local"].getboolean("skip_if_unavailable"))
-        self.assertIn("https://example.invalid", remote.read_text())
+        # The distribution configuration is kept aside, not edited or lost.
+        saved = self.root / "etc/yum.repos.d.amphora-s2i-orig/remote.repo"
+        self.assertIn("https://example.invalid", saved.read_text())
         self.assertEqual((self.repo / "dnf.conf.original").read_text(), self.original)
 
     def test_missing_repository_fails_before_changing_configuration(self):
         (self.repo / "repodata/repomd.xml").unlink()
         self.assertNotEqual(self.configure().returncode, 0)
         self.assertEqual(self.dnf.read_text(), self.original)
+        self.assertTrue(self.remote.is_file())
         self.assertFalse((self.repo / "dnf.conf.original").exists())
 
     def test_repeated_configuration_does_not_overwrite_backup(self):
@@ -84,31 +102,15 @@ class RpmRepoTest(unittest.TestCase):
         self.assertNotEqual(self.configure().returncode, 0)
         self.assertEqual((self.repo / "dnf.conf.original").read_text(), self.original)
 
-    def test_existing_repository_directory_cannot_introduce_network_fallbacks(self):
-        directory = self.root / "etc/amphora-rpm-repos.d"
-        directory.mkdir()
-        (directory / "unexpected.repo").write_text(
-            "[unexpected]\nbaseurl=https://example.invalid\n")
-        self.assertNotEqual(self.configure().returncode, 0)
-        self.assertEqual(self.dnf.read_text(), self.original)
-        self.assertFalse((self.repo / "dnf.conf.original").exists())
-
     def test_cleanup_restores_configuration_and_removes_rpm_payloads(self):
         self.assertEqual(self.configure().returncode, 0)
-        binary = self.root / "bin"
-        binary.mkdir()
-        sudo = binary / "sudo"
-        sudo.write_text('#!/bin/sh\nexec "$@"\n')
-        sudo.chmod(0o755)
-        env = dict(os.environ, PATH=f"{binary}:{os.environ['PATH']}",
-                   TARGET_ROOT=str(self.root))
-        result = subprocess.run(
-            ["bash", str(ELEMENT / "cleanup.d/99-amphora-rpm-repo")],
-            env=env, capture_output=True, text=True)
+        result = self.run_script("cleanup.d/05-restore-yum-repos")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.dnf.read_text(), self.original)
         self.assertFalse(self.repo.exists())
-        self.assertFalse((self.root / "etc/amphora-rpm-repos.d").exists())
+        self.assertFalse((self.root / "etc/yum.repos.d.amphora-s2i-orig").exists())
+        self.assertIn("https://example.invalid", self.remote.read_text())
+        self.assertFalse((self.repos_dir / "amphora-local.repo").exists())
 
 
 class RpmInventoryTest(unittest.TestCase):
@@ -161,7 +163,7 @@ class RpmInventoryTest(unittest.TestCase):
             "selinux-permissive disable-makecache keepalived-octavia ipvsadmin "
             "pip-cache certs-ramfs block-device-mbr"
         ).split()
-        paths = f"{octavia}/elements:{ROOT}/source-image-elements:{dib}"
+        paths = f"{octavia}/elements:{ROOT}/elements:{dib}"
         expanded = dict(get_elements(elements, paths))
         collect = runpy.run_path(
             str(dib / "package-installs/bin/package-installs-squash"))["collect_data"]
@@ -197,7 +199,7 @@ class RpmInventoryTest(unittest.TestCase):
                              f"Missing RPM requests: {sorted(requested - PACKAGES)}")
 
 
-@unittest.skipUnless(Path("/opt/amphora-rpms/repodata/repomd.xml").is_file()
+@unittest.skipUnless(Path("/var/cache/amphora-repo/repodata/repomd.xml").is_file()
                      and shutil.which("dnf") and os.geteuid() == 0,
                      "requires the collected RPM repository and container DNF")
 class OfflineRpmResolutionTest(unittest.TestCase):
@@ -208,7 +210,7 @@ class OfflineRpmResolutionTest(unittest.TestCase):
         repos = self.root / "repos"
         repos.mkdir()
         (repos / "local.repo").write_text(
-            "[amphora-local]\nbaseurl=file:///opt/amphora-rpms\n"
+            "[amphora-local]\nbaseurl=file:///var/cache/amphora-repo\n"
             "enabled=1\ngpgcheck=0\nskip_if_unavailable=0\n")
         config = self.root / "dnf.conf"
         config.write_text(

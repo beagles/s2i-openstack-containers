@@ -33,7 +33,7 @@ layout.
 The default Containerfile also follows EDPM's local-RPM-repository approach:
 it downloads the baseline plus the amphora element requests and their complete
 dependency closure, generates metadata, and carries the repository in the source
-disk under `/opt/amphora-rpms`. The default runner enables `amphora-rpm-repo`,
+disk under `/var/cache/amphora-repo`. The default runner enables `amphora-s2i`,
 which restricts target DNF operations to that repository and removes it during
 cleanup after finalise. See [README.md](README.md#local-rpm-repository).
 The older independent CentOS-source variant below does not enable this element.
@@ -60,8 +60,7 @@ initramfs independent of the builder VM's hardware.
 [Octavia's script][octavia] rewrites `-i centos` to `centos-minimal`. That
 element bootstraps from RPMs and does not honor `DIB_LOCAL_IMAGE`.
 
-Both source-image workflows set `DIB_LOCAL_ELEMENTS_PATH` to
-`source-image-elements`. Its scoped `centos-minimal` adapter depends on the
+Both source-image workflows set `DIB_LOCAL_ELEMENTS_PATH` to `elements`. Its scoped `centos-minimal` adapter depends on the
 upstream [`centos` element][centos], which extracts the supplied local qcow2,
 plus `dracut-regenerate`. Octavia still chooses the standard amphora elements,
 SELinux-permissive behavior, ConfigDrive datasource, networking, nftables

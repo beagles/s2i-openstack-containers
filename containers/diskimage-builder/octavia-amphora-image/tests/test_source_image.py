@@ -91,7 +91,7 @@ class SourceInvocationTest(unittest.TestCase):
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
         wrapper = next(call for call in calls if call["tool"] == "bash")
         self.assertEqual(wrapper["env"]["DIB_LOCAL_ELEMENTS"],
-                         "existing-element amphora-rpm-repo")
+                         "existing-element amphora-s2i")
 
     def test_missing_source_fails_before_octavia(self):
         self.source.unlink()
@@ -99,7 +99,7 @@ class SourceInvocationTest(unittest.TestCase):
         self.assertFalse(self.calls.exists())
 
     def test_scoped_element_delegates_to_image_based_centos(self):
-        element = ROOT / "source-image-elements/centos-minimal"
+        element = ROOT / "elements/centos-minimal"
         self.assertEqual((element / "element-deps").read_text().split(),
                          ["centos", "dracut-regenerate"])
         self.assertFalse((element / "element-provides").exists())
@@ -143,9 +143,9 @@ Path(args[args.index("-o") + 1]).touch()
             result_path = root / "resolved.json"
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
                        OCTAVIA_REPO_PATH=str(octavia),
-                       DIB_LOCAL_ELEMENTS_PATH=str(ROOT / "source-image-elements"),
+                       DIB_LOCAL_ELEMENTS_PATH=str(ROOT / "elements"),
                        DIB_LOCAL_IMAGE=str(root / "source.qcow2"),
-                       DIB_LOCAL_ELEMENTS="amphora-rpm-repo",
+                       DIB_LOCAL_ELEMENTS="amphora-s2i",
                        TEST_RESULT=str(result_path))
             env.pop("DIB_ELEMENTS", None)
             result = subprocess.run(
@@ -156,8 +156,8 @@ Path(args[args.index("-o") + 1]).touch()
             self.assertEqual(result.returncode, 0, result.stderr)
             expanded = json.loads(result_path.read_text())
             self.assertEqual(expanded["centos-minimal"],
-                             str(ROOT / "source-image-elements/centos-minimal"))
-            for element in ("centos", "dracut-regenerate", "amphora-rpm-repo",
+                             str(ROOT / "elements/centos-minimal"))
+            for element in ("centos", "dracut-regenerate", "amphora-s2i",
                             "selinux-permissive", "disable-makecache"):
                 self.assertIn(element, expanded)
             self.assertNotIn("yum-minimal", expanded)
@@ -172,7 +172,7 @@ class SourceDiskTest(unittest.TestCase):
             root = Path(tmp)
             source = root / "os"
             for directory in ("etc/ssh", "etc/default", "var/lib/cloud",
-                              "opt/amphora-rpms/repodata", "var/cache/dnf",
+                              "var/cache/amphora-repo/repodata", "var/cache/dnf",
                               "var/log", "usr/bin"):
                 (source / directory).mkdir(parents=True)
             for name in (".dockerenv", "etc/machine-id", "etc/fstab",
@@ -182,8 +182,8 @@ class SourceDiskTest(unittest.TestCase):
             (source / "etc/os-release").write_text("ID=centos\nVERSION_ID=10\n")
             (source / "etc/default/grub").write_text(
                 "GRUB_ENABLE_BLSCFG=true\nGRUB_TIMEOUT=5\n")
-            (source / "opt/amphora-rpms/repodata/repomd.xml").write_text("local repo")
-            (source / "opt/amphora-rpms/package.rpm").write_text("RPM payload")
+            (source / "var/cache/amphora-repo/repodata/repomd.xml").write_text("local repo")
+            (source / "var/cache/amphora-repo/package.rpm").write_text("RPM payload")
             (source / "var/cache/dnf/transient").write_text("must not ship")
             output = root / "source.qcow2"
             result = subprocess.run(
@@ -217,9 +217,10 @@ class SourceDiskTest(unittest.TestCase):
             self.assertEqual(cat("/etc/machine-id").stdout, "")
             self.assertEqual(cat("/etc/default/grub").stdout,
                              "GRUB_TIMEOUT=5\nGRUB_ENABLE_BLSCFG=false\n")
-            self.assertEqual(cat("/opt/amphora-rpms/repodata/repomd.xml").stdout,
+            self.assertEqual(cat("/var/cache/amphora-repo/repodata/repomd.xml").stdout,
                              "local repo")
-            self.assertEqual(cat("/opt/amphora-rpms/package.rpm").stdout, "RPM payload")
+            self.assertEqual(cat("/var/cache/amphora-repo/package.rpm").stdout,
+                             "RPM payload")
             for name in ("/.dockerenv", "/etc/fstab", "/etc/hosts",
                          "/etc/ssh/ssh_host_rsa_key", "/var/log/build.log",
                          "/var/lib/cloud/instance-id", "/var/cache/dnf/transient"):

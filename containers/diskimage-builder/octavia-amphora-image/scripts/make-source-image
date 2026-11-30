@@ -14,10 +14,9 @@ mkdir -p "$(dirname "${output}")"
 scratch=$(mktemp -d "$(dirname "${output}")/source-image.XXXXXX")
 trap 'rm -rf "${scratch}"' EXIT
 mkdir "${scratch}/root"
+repo_dir=${AMPHORA_REPO_DIR:-var/cache/amphora-repo}
 # Preserve numeric ownership and file capabilities, but not container SELinux
 # labels. DIB relabels the final image inside the matching guest kernel.
-# Keep /opt/amphora-rpms: unlike transient /var/cache, it is a build input
-# used by target package operations through finalise, then removed by cleanup.
 tar -C "${os_root}" --numeric-owner --xattrs --xattrs-include='*' \
     --xattrs-exclude=security.selinux \
     --exclude='./dev/*' --exclude='./proc/*' --exclude='./sys/*' \
@@ -33,6 +32,15 @@ tar -C "${os_root}" --numeric-owner --xattrs --xattrs-include='*' \
         --xattrs-exclude=security.selinux -xf -
 mkdir -p "${scratch}/root"/{dev,proc,sys,run,tmp,var/tmp,var/log,var/cache}
 chmod 1777 "${scratch}/root"/{tmp,var/tmp}
+
+# As in EDPM's os_source tarball, the rest of /var/cache is excluded and the
+# local RPM repository is appended back at its normal path: it is a build
+# input used by target package operations through finalise, and the
+# amphora-s2i element removes it again during cleanup.
+test -s "${os_root}/${repo_dir}/repodata/repomd.xml"
+mkdir -p "${scratch}/root/$(dirname "${repo_dir}")"
+tar -C "${os_root}" --numeric-owner -cf - "${repo_dir}" |
+    tar -C "${scratch}/root" --numeric-owner -xf -
 touch "${scratch}/root/etc/machine-id"
 
 # This is a container filesystem, not a cloud image with kernel-install's

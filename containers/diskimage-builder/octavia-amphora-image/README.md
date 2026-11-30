@@ -92,17 +92,21 @@ upgrades of inherited exact-version dependencies (such as `glibc-langpack-en`
 and `python-unversioned-command`), and rich conditional dependencies (such as
 RPM's SELinux plugin and dracut's TPM tools). None of these passes installs the
 target packages.
-`createrepo_c` generates metadata in `/opt/amphora-rpms`; putting it outside
-`/var/cache` preserves it during source-disk sanitization. `packages.txt` in
-that directory records the downloaded RPM versions.
+`createrepo_c` generates metadata in `/var/cache/amphora-repo`, the same
+place EDPM keeps it. As in EDPM's os_source tarball, source-disk assembly
+excludes the rest of `/var/cache` and appends the repository back at its
+normal path. `packages.txt` in that directory records the downloaded RPM
+versions.
 An explicit OS-stage cache token also invalidates source-qcow2 generation when
 the mounted OS stage changes; it is excluded from the disk under `/tmp`.
 
-The default build sets `AMPHORA_OFFLINE_RPMS=1`, selecting the
-`amphora-rpm-repo` element. Before the first target package operation, that
-element temporarily changes DNF's `reposdir` to a directory containing only
-the `file:///opt/amphora-rpms` repository. This also covers direct `dnf` calls,
-not just `install-packages`. Missing metadata or packages must fail the build;
+The default build sets `AMPHORA_OFFLINE_RPMS=1`, selecting the `amphora-s2i`
+element. Like `edpm-s2i` and `ipa-s2i`, its `extra-data.d/05-local-repo` moves
+the distribution repository configuration aside and leaves only the
+`file:///var/cache/amphora-repo` repository in `/etc/yum.repos.d`. It
+additionally hardens the chroot's `dnf.conf` (`reposdir`,
+`skip_if_unavailable`, `strict`), because Octavia's elements also call `dnf`
+directly rather than through `install-packages`. Missing metadata or packages must fail the build;
 external repositories are not a fallback. General package updates are skipped.
 The local repo uses `gpgcheck=0`, matching the upstream base's `rpms.repo`
 repositories; this does not add a downstream RPM signing policy.

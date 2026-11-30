@@ -43,18 +43,19 @@ RUN pkgs=$(awk '/^# === Requested by elements/{exit} {print}' /tmp/bindeps.txt |
 # installroot. These capture upgrades of inherited packages with exact-version
 # dependencies and rich conditional dependencies omitted by dnf download.
 # Neither transaction installs packages or runs RPM scriptlets.
-# /opt is deliberate: source-disk assembly discards /var/cache.
+# As in EDPM, the repository lives under /var/cache and is appended back
+# into the source filesystem after the rest of /var/cache is excluded.
 RUN microdnf -y install dnf-plugins-core createrepo_c && \
     pkgs=$(sed 's/#.*//; /^[[:space:]]*$/d' /tmp/bindeps.txt | tr '\n' ' ') && \
-    dnf -y download --resolve --alldeps --destdir=/opt/amphora-rpms ${pkgs} && \
+    dnf -y download --resolve --alldeps --destdir=/var/cache/amphora-repo ${pkgs} && \
     dnf -y --setopt=install_weak_deps=False --downloadonly \
-      --downloaddir=/opt/amphora-rpms install ${pkgs} && \
+      --downloaddir=/var/cache/amphora-repo install ${pkgs} && \
     dnf -y --releasever=10 --installroot=/tmp/amphora-rpm-root \
       --setopt=reposdir=/etc/yum.repos.d --setopt=install_weak_deps=False \
-      --downloadonly --downloaddir=/opt/amphora-rpms install ${pkgs} && \
-    createrepo_c --quiet /opt/amphora-rpms && \
+      --downloadonly --downloaddir=/var/cache/amphora-repo install ${pkgs} && \
+    createrepo_c --quiet /var/cache/amphora-repo && \
     rpm -qp --queryformat '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' \
-      /opt/amphora-rpms/*.rpm > /opt/amphora-rpms/packages.txt && \
+      /var/cache/amphora-repo/*.rpm > /var/cache/amphora-repo/packages.txt && \
     dnf -y remove --setopt=clean_requirements_on_remove=False \
       dnf-plugins-core createrepo_c && \
     dnf clean all && rm /tmp/bindeps.txt && \
@@ -226,7 +227,7 @@ ENTRYPOINT ["/copy_out.sh"]
 # Transport the source qcow2 and the scoped CentOS element override on a
 # separate read-only disk, not in the appliance RAM or its build-tool root.
 FROM source AS inputs
-COPY octavia-amphora-image/source-image-elements/ /source-input/elements/
+COPY octavia-amphora-image/elements/ /source-input/elements/
 RUN cp /build/centos-source.qcow2 /source-input/centos-source.qcow2 && \
     size=$(du -sk /source-input | cut -f1) && \
     truncate -s "$((size + 131072))K" /appliance/source-image.ext4 && \
