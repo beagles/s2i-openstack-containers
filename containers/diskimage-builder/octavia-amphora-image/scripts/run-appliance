@@ -9,6 +9,7 @@ AMPHORA_CPUS=${AMPHORA_CPUS:-2}
 AMPHORA_WORK_DISK=${AMPHORA_WORK_DISK:-32G}
 AMPHORA_TIMEOUT=${AMPHORA_TIMEOUT:-6h}
 AMPHORA_BUILD_METHOD=${AMPHORA_BUILD_METHOD:-minimal}
+AMPHORA_OFFLINE_RPMS=${AMPHORA_OFFLINE_RPMS:-0}
 AMPHORA_IMAGE_SIZE=${AMPHORA_IMAGE_SIZE:-3}
 AMPHORA_SMOKE=0
 if [[ ${1:-} == --smoke && $# == 1 ]]; then
@@ -21,6 +22,8 @@ fi
 [[ ${AMPHORA_MEMORY} =~ ^[0-9]+$ && ${AMPHORA_CPUS} =~ ^[0-9]+$ ]] || exit 2
 [[ ${AMPHORA_WORK_DISK} =~ ^[1-9][0-9]*[MG]$ ]] || exit 2
 [[ ${AMPHORA_IMAGE_SIZE} =~ ^[1-9][0-9]*$ ]] || exit 2
+[[ ${AMPHORA_OFFLINE_RPMS} =~ ^[01]$ ]] || exit 2
+[[ ${AMPHORA_OFFLINE_RPMS} == 0 || ${AMPHORA_BUILD_METHOD} == source-image ]] || exit 2
 source_drive=()
 case ${AMPHORA_BUILD_METHOD} in
     minimal) ;;
@@ -39,7 +42,7 @@ scratch=$(mktemp -d "${output_dir}/appliance.XXXXXX")
 trap 'rm -rf "${scratch}"' EXIT
 rm -f "${output_dir}/${IMAGE_NAME}.qcow2"
 mkdir "${scratch}/config"
-export IMAGE_NAME AMPHORA_SMOKE AMPHORA_BUILD_METHOD AMPHORA_IMAGE_SIZE
+export IMAGE_NAME AMPHORA_SMOKE AMPHORA_BUILD_METHOD AMPHORA_IMAGE_SIZE AMPHORA_OFFLINE_RPMS
 # Shell-quote values so proxy credentials cannot become guest shell commands.
 python3 - "${scratch}/config/build.env" <<'PY'
 import os
@@ -47,6 +50,7 @@ import shlex
 import sys
 
 names = ("IMAGE_NAME", "AMPHORA_SMOKE", "AMPHORA_BUILD_METHOD", "AMPHORA_IMAGE_SIZE",
+         "AMPHORA_OFFLINE_RPMS",
          "http_proxy", "https_proxy", "no_proxy",
          "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
 with open(sys.argv[1], "w") as stream:

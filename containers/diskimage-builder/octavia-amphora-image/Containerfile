@@ -1,24 +1,64 @@
 ARG BASE_IMAGE=localhost/openstack/openstack-base:latest
-ARG APPLIANCE_IMAGE=localhost/openstack/octavia-amphora-appliance:latest
-ARG CENTOS_SOURCE_IMAGE=quay.io/centos/centos:stream10
 
 # Like EDPM's os_source, keep the target OS separate from builder tooling.
-# In particular, do not copy the DIB/QEMU appliance or service-container users.
-FROM ${CENTOS_SOURCE_IMAGE} AS os_source
-USER root
+# Inherit the supported base's packages and repository configuration, not
+# the DIB/QEMU appliance filesystem.
+FROM ${BASE_IMAGE} AS os_source
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-COPY octavia-amphora-image/source-image-packages.txt /tmp/packages.txt
-RUN source /etc/os-release && test "${ID}" = centos && test "${VERSION_ID}" = 10 && \
-    for pair in 'coreutils-single coreutils' 'libcurl-minimal libcurl'; do \
-      read -r old new <<< "${pair}"; \
-      if rpm -q "${old}" >/dev/null 2>&1; then \
-        dnf -y swap "${old}" "${new}" || exit 1; \
-      fi; \
-    done && \
-    pkgs=$(grep -vE '^#|^$' /tmp/packages.txt | tr '\n' ' ') && \
+
+# openstack-base uses a minimal image without the full dnf command.
+RUN microdnf -y install dnf && microdnf clean all
+
+# Swap packages listed in swapdeps.txt (format: old-package new-package)
+# Run before bindeps.txt installs so that swapped-in packages are available
+# as dependencies for the main package set.
+COPY octavia-amphora-image/swapdeps.txt /tmp/swapdeps.txt
+RUN while IFS= read -r line; do \
+      line="${line%%#*}"; \
+      [ -z "${line// /}" ] && continue; \
+      read -r old new <<< "${line}"; \
+      rpm -q "${old}" >/dev/null 2>&1 || continue; \
+      echo "Swapping ${old} -> ${new}"; \
+      dnf -y swap "${old}" "${new}" || exit 1; \
+    done < /tmp/swapdeps.txt && \
+    rm /tmp/swapdeps.txt
+
+# bindeps.txt is one inventory with two sections: the source filesystem
+# baseline, and the packages the Octavia/DIB elements request inside the
+# appliance. Only the baseline is installed here; both are collected into
+# the local repository below.
+COPY octavia-amphora-image/bindeps.txt /tmp/bindeps.txt
+RUN pkgs=$(awk '/^# === Requested by elements/{exit} {print}' /tmp/bindeps.txt | \
+      sed 's/#.*//; /^[[:space:]]*$/d' | tr '\n' ' ') && \
+    test -n "${pkgs}" && \
     dnf -y --setopt=install_weak_deps=False install ${pkgs} && \
-    dnf clean all && rm /tmp/packages.txt && \
+    dnf clean all && \
     passwd -l root
+
+# As in EDPM, retain the installed baseline and collect RPMs separately so
+# DIB's later package requests can be resolved without network repositories.
+# Collect the whole inventory, not just the baseline's dependency closure.
+# --alldeps also downloads dependencies that are already installed.
+# Also solve download-only transactions against the source RPMDB and an empty
+# installroot. These capture upgrades of inherited packages with exact-version
+# dependencies and rich conditional dependencies omitted by dnf download.
+# Neither transaction installs packages or runs RPM scriptlets.
+# /opt is deliberate: source-disk assembly discards /var/cache.
+RUN microdnf -y install dnf-plugins-core createrepo_c && \
+    pkgs=$(sed 's/#.*//; /^[[:space:]]*$/d' /tmp/bindeps.txt | tr '\n' ' ') && \
+    dnf -y download --resolve --alldeps --destdir=/opt/amphora-rpms ${pkgs} && \
+    dnf -y --setopt=install_weak_deps=False --downloadonly \
+      --downloaddir=/opt/amphora-rpms install ${pkgs} && \
+    dnf -y --releasever=10 --installroot=/tmp/amphora-rpm-root \
+      --setopt=reposdir=/etc/yum.repos.d --setopt=install_weak_deps=False \
+      --downloadonly --downloaddir=/opt/amphora-rpms install ${pkgs} && \
+    createrepo_c --quiet /opt/amphora-rpms && \
+    rpm -qp --queryformat '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' \
+      /opt/amphora-rpms/*.rpm > /opt/amphora-rpms/packages.txt && \
+    dnf -y remove --setopt=clean_requirements_on_remove=False \
+      dnf-plugins-core createrepo_c && \
+    dnf clean all && rm /tmp/bindeps.txt && \
+    rm -rf /tmp/amphora-rpm-root
 # kernel-install may fail to generate an initramfs on container overlayfs.
 # Use the same explicit, non-hostonly dracut invocation as the appliance.
 RUN for kernel in /usr/lib/modules/*/vmlinuz; do \
@@ -28,12 +68,147 @@ RUN for kernel in /usr/lib/modules/*/vmlinuz; do \
       DRACUT_NO_XATTR=1 dracut --force --no-hostonly --no-hostonly-cmdline \
         "/boot/initramfs-${kver}.img" "${kver}" || exit 1; \
     done
+# Buildah may reuse a RUN --mount layer when only the mounted stage changes.
+# COPY this cache token below to tie the source qcow2 to the complete OS stage.
+# It lives in /tmp, which is excluded from the source disk.
+RUN date +%s%N > /tmp/os-source-id
+
+# Build patched project wheels separately from their dependency closure,
+# as in EDPM. Only project-level sources (DIB and overrides) belong here:
+# Octavia's amphora agent is installed by DIB inside the target image.
+FROM ${BASE_IMAGE} AS wheels
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG CONSTRAINTS_FILE=requirements.lock
+ARG SOURCE_VERSION_STREAM=master
+ARG PIP_NO_BINARY=""
+ENV PIP_NO_BINARY=${PIP_NO_BINARY}
+COPY ${CONSTRAINTS_FILE} /deps-upper-constraints.txt
+COPY sources.txt /source-versions/project.txt
+COPY src/ /src/
+COPY octavia-amphora-image/src/gdisk/ /gdisk/
+# The project build dependencies carry the compilers and headers this stage
+# needs, so they are pinned by the RPM lockfile like every other package.
+COPY builddeps.txt /tmp/builddeps.txt
+RUN pkgs=$(grep -vE '^#|^$' /tmp/builddeps.txt | tr '\n' ' ') && \
+    microdnf -y install ${pkgs} && microdnf clean all && rm /tmp/builddeps.txt
+
+# RHEL 10 does not ship sgdisk, which DIB needs for partition tables. Build
+# it here so the compilers stay out of the appliance.
+RUN make -C /gdisk -j"$(nproc)" sgdisk && \
+    install -D -m 0755 /gdisk/sgdisk /build/sgdisk/usr/local/sbin/sgdisk
+
+COPY pythonbuilddeps.txt /tmp/pythonbuilddeps.txt
+RUN pkgs=$(grep -vE '^#|^$' /tmp/pythonbuilddeps.txt | tr '\n' ' ') && \
+    pip3 install --no-cache-dir -c /deps-upper-constraints.txt ${pkgs} && \
+    rm /tmp/pythonbuilddeps.txt
+
+# Do not let the released DIB pin replace the required patched checkout.
+# Filter all local project pins, including optional dependency overrides.
+RUN cp /deps-upper-constraints.txt /tmp/build-constraints.txt && \
+    for src_dir in /src/*/ /src/overrides/*/; do \
+      if [[ -f "${src_dir}/setup.cfg" ]]; then \
+        pkg_name=$(grep -m1 '^name' "${src_dir}/setup.cfg" | sed 's/.*=\s*//'); \
+        sed -i "/^${pkg_name}[=!<>]/Id" /tmp/build-constraints.txt; \
+      fi; \
+    done
+RUN for pkg in /src/*/ /src/overrides/*/; do \
+      if [[ -f "${pkg}/setup.cfg" || -f "${pkg}/setup.py" || -f "${pkg}/pyproject.toml" ]]; then \
+        source_name=$(basename "${pkg%/}"); \
+        source_version=$(awk -v stream="${SOURCE_VERSION_STREAM}" \
+          -v name="${source_name}" \
+          '$1 == stream && $2 == name { print $6; exit }' /source-versions/*.txt); \
+        PBR_VERSION="${source_version}" pip3 wheel --no-cache-dir --no-deps \
+          --no-build-isolation --wheel-dir=/wheels/pkgs "${pkg}" || exit 1; \
+      fi; \
+    done
+# Resolve the actual dependency closure under the filtered constraints.
+# Unlike EDPM's --no-deps -r lockfile, this also captures dependencies absent
+# from the project lockfile and never downloads an unpatched DIB wheel.
+RUN pip3 wheel --no-cache-dir -c /tmp/build-constraints.txt \
+      --find-links=/wheels/pkgs --wheel-dir=/wheels/deps /wheels/pkgs/*.whl
+
+FROM ${BASE_IMAGE} AS tooling
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG SOURCE_VERSION_STREAM=master
+ARG AMPHORA_CONSTRAINTS_FILE=upper-constraints.txt.${SOURCE_VERSION_STREAM}
+COPY ${AMPHORA_CONSTRAINTS_FILE} /amphora-upper-constraints.txt
+COPY octavia-amphora-image/sources.txt /source-versions/image.txt
+COPY octavia-amphora-image/src/octavia/ /src/octavia/
+COPY octavia-amphora-image/builddeps.txt /tmp/builddeps.txt
+RUN pkgs=$(grep -vE '^#|^$' /tmp/builddeps.txt | tr '\n' ' ') && \
+    microdnf -y install ${pkgs} && microdnf clean all && rm /tmp/builddeps.txt
+
+COPY --from=wheels /build/sgdisk/ /
+COPY --from=wheels /wheels /wheels
+COPY --from=wheels /tmp/build-constraints.txt /tmp/build-constraints.txt
+# Installation is strictly offline and can only use the wheels above.
+ENV PIP_NO_BINARY=""
+RUN pip3 install --no-cache-dir --no-index --prefix=/usr \
+      -c /tmp/build-constraints.txt \
+      --find-links=/wheels/pkgs --find-links=/wheels/deps /wheels/pkgs/*.whl && \
+    rm -rf /wheels /tmp/build-constraints.txt
+
+# Supply PBR's recorded version when DIB clones the shallow Octavia checkout.
+RUN version=$(awk -v stream="${SOURCE_VERSION_STREAM}" \
+      '$1 == stream && $2 == "octavia" { print $6; exit }' /source-versions/image.txt) && \
+    test -n "${version}" && test "${version}" != '-' && \
+    git -C /src/octavia tag -f "${version}" HEAD
+COPY octavia-amphora-image/scripts/appliance-init /usr/local/libexec/amphora-appliance-init
+COPY octavia-amphora-image/scripts/build-image /usr/local/libexec/amphora-build-image
+RUN chmod 0755 /usr/local/libexec/amphora-*
+
+# Prefer packaged QEMU with TCG; otherwise compile the pinned source.
+# Neither path needs KVM or elevated outer-container capabilities.
+FROM tooling AS emulator
+ARG FORCE_SOURCE_QEMU=0
+COPY octavia-amphora-image/qemubuilddeps.txt /tmp/qemubuilddeps.txt
+COPY octavia-amphora-image/src/qemu/ /src/qemu/
+RUN if [[ "${FORCE_SOURCE_QEMU}" != 1 ]] && \
+      microdnf -y install qemu-kvm-core && /usr/libexec/qemu-kvm -accel help | grep -qx tcg; then \
+      ln -s /usr/libexec/qemu-kvm /usr/local/bin/qemu-system-x86_64; \
+    else \
+      pkgs=$(grep -vE '^#|^$' /tmp/qemubuilddeps.txt | tr '\n' ' ') && \
+      microdnf -y install ${pkgs} && microdnf clean all && \
+      mkdir -p /src/qemu/build && cd /src/qemu/build && \
+      ../configure --prefix=/opt/qemu --target-list=x86_64-softmmu \
+        --without-default-features --enable-tcg --enable-slirp \
+        --disable-kvm --disable-rust --disable-docs --disable-werror && \
+      ninja -j2 qemu-system-x86_64 && \
+      install -D -m 0755 qemu-system-x86_64 /opt/qemu/bin/qemu-system-x86_64 && \
+      mkdir -p /opt/qemu/share/qemu && \
+      cp ../pc-bios/{bios-256k.bin,kvmvapic.bin,linuxboot_dma.bin,pvh.bin} /opt/qemu/share/qemu/ && \
+      ln -s /opt/qemu/bin/qemu-system-x86_64 /usr/local/bin/qemu-system-x86_64; \
+    fi && microdnf clean all
+
+# Assemble the appliance using regular files, not mounts or loop devices.
+FROM emulator AS appliance
+COPY octavia-amphora-image/scripts/run-appliance /usr/local/bin/run-amphora-appliance
+RUN chmod 0755 /usr/local/bin/run-amphora-appliance
+RUN mkdir -p /appliance && \
+    kernel=$(find /usr/lib/modules -name vmlinuz | sort -V | tail -1) && \
+    test -n "${kernel}" && kver=$(basename "$(dirname "${kernel}")") && \
+    cp "${kernel}" /appliance/vmlinuz && \
+    DRACUT_NO_XATTR=1 dracut --force --no-hostonly --no-hostonly-cmdline \
+      --modules "base rootfs-block kernel-modules" \
+      --add-drivers "virtio_pci virtio_blk ext4" \
+      /appliance/initramfs.img "${kver}"
+RUN --mount=from=tooling,src=/,dst=/tooling-root,ro \
+    bash -o pipefail -c '\
+    mkdir -p /appliance/root && \
+    tar -C /tooling-root -cf - --exclude="./dev/*" --exclude="./proc/*" \
+      --exclude="./sys/*" --exclude="./run/*" --exclude="./tmp/*" \
+      --exclude="./var/tmp/*" --exclude="./var/cache/*" . | \
+      tar -C /appliance/root -xf - && \
+    truncate -s 6G /appliance/root.ext4 && \
+    mkfs.ext4 -q -F -d /appliance/root /appliance/root.ext4 && \
+    rm -rf /appliance/root'
+
+FROM appliance AS smoke
+RUN AMPHORA_MEMORY=2048 AMPHORA_WORK_DISK=2G run-amphora-appliance --smoke
 
 # First produce a partitioned qcow2 without mounts, loop devices or chroot.
-# APPLIANCE_IMAGE is the existing Containerfile's --target appliance output.
-FROM ${APPLIANCE_IMAGE} AS source
-USER root
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+FROM appliance AS source
+COPY --from=os_source /tmp/os-source-id /tmp/os-source-id
 COPY octavia-amphora-image/scripts/make-source-image /usr/local/bin/make-amphora-source-image
 ARG AMPHORA_SOURCE_SIZE=4G
 RUN --mount=from=os_source,src=/,dst=/os-source,ro \
@@ -57,7 +232,7 @@ RUN cp /build/centos-source.qcow2 /source-input/centos-source.qcow2 && \
     truncate -s "$((size + 131072))K" /appliance/source-image.ext4 && \
     mkfs.ext4 -q -F -d /source-input /appliance/source-image.ext4
 
-FROM ${APPLIANCE_IMAGE} AS build
+FROM appliance AS build
 COPY --from=inputs /appliance/source-image.ext4 /appliance/source-image.ext4
 ARG IMAGE_NAME=amphora-x64-haproxy
 ARG AMPHORA_MEMORY=4096
@@ -66,11 +241,11 @@ ARG AMPHORA_WORK_DISK=32G
 ARG AMPHORA_TIMEOUT=6h
 ARG AMPHORA_IMAGE_SIZE=3
 WORKDIR /build
-RUN AMPHORA_BUILD_METHOD=source-image run-amphora-appliance
+RUN AMPHORA_BUILD_METHOD=source-image AMPHORA_OFFLINE_RPMS=1 run-amphora-appliance
 
 FROM ${BASE_IMAGE}
-LABEL summary="Octavia amphora image from a CentOS source image" \
-      io.k8s.description="CentOS Stream 10 source-image-based Octavia amphora qcow2"
+LABEL summary="Octavia amphora image from openstack-base" \
+      io.k8s.description="OpenStack base source-image-based Octavia amphora qcow2"
 ARG IMAGE_NAME=amphora-x64-haproxy
 ENV SRC_DIR=/build DEST_DIR=/target CHECKSUM_FILE=${IMAGE_NAME}.sha256
 COPY copy_out.sh /copy_out.sh

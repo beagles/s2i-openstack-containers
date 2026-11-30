@@ -3,16 +3,16 @@
 This Containerfile runs diskimage-builder **during the container build** and
 packages `amphora-x64-haproxy.qcow2` and `amphora-x64-haproxy.sha256`. Running
 the resulting container copies these artifacts to `/target`, using the same
-`copy_out.sh` as the IPA image. The default guest is x86_64 CentOS Stream 10,
-built from RPMs using DIB's `centos-minimal` element. No GenericCloud qcow2
-is downloaded or extracted.
+`copy_out.sh` as the IPA image. The default x86_64 guest inherits its OS content
+and repositories from **`openstack-base`**, like EDPM's `os_source` stage.
+A local source qcow2 is assembled from that filesystem and passed as
+`DIB_LOCAL_IMAGE` to Octavia's `diskimage-create.sh` inside a QEMU appliance.
+No GenericCloud qcow2 is downloaded. The appliance is built in the same
+Containerfile; a separately published appliance image is not required.
 
-For an **alternative CentOS source-image build**, use
-[`Containerfile.source-image`](Containerfile.source-image) and see
-[SOURCE-IMAGE.md](SOURCE-IMAGE.md). It prepares a local CentOS qcow2 from
-container OS content (following EDPM's separation of OS content and builder),
-then passes it as `DIB_LOCAL_IMAGE` to Octavia's `diskimage-create.sh` inside
-the same QEMU appliance, rather than bootstrapping with `centos-minimal`.
+See [SOURCE-IMAGE.md](SOURCE-IMAGE.md) for source-disk details and the older,
+two-step [`Containerfile.source-image`](Containerfile.source-image) variant,
+which uses an independent CentOS container as its OS source.
 
 For the **native ublk comparison**, use [`Containerfile.ublk`](Containerfile.ublk)
 and see [UBLK.md](UBLK.md). That experimental variant has different host/device
@@ -32,14 +32,91 @@ support patches referenced by commit `cfcf54b554401309a2fe9a94a7b9ce0b19d5316a`;
 do not replace it with an unpatched PyPI diskimage-builder package.
 
 Octavia is pinned to the same stable/2026.2 commit as the service containers.
-The element list follows Octavia's `diskimage-create.sh`, including its
-`centos-minimal` root filesystem and disabled bootstrap network interfaces.
-The appliance invokes DIB directly. The amphora agent
+The element list follows Octavia's `diskimage-create.sh`, with a scoped
+`centos-minimal` adapter selecting the local source image instead of RPM
+bootstrap. The appliance invokes Octavia's wrapper. The amphora agent
 comes from the pinned local Octavia checkout; octavia-lib is installed from
 PyPI according to the full upstream constraints. `CONSTRAINTS_FILE` controls
 the host-side DIB dependencies; `AMPHORA_CONSTRAINTS_FILE` independently selects
 the full guest constraints (default `upper-constraints.txt.${SOURCE_VERSION_STREAM}`).
 The reduced DIB lockfile is not a complete set of amphora constraints.
+
+As in EDPM, local project wheels and dependency wheels are prepared separately
+in `/wheels/pkgs` and `/wheels/deps`. Local project pins are filtered from the
+tooling constraints so that a released PyPI DIB cannot replace the patched
+checkout. Unlike EDPM's `--no-deps -r` lockfile pass, the dependency-wheel step
+resolves the actual source-wheel dependency closure under those constraints.
+This also captures requirements absent from the reduced lockfile. Tooling
+installation uses `--no-index`, so missing wheels fail rather than silently
+fetching packages. These wheels are for DIB, not Octavia's agent; DIB installs
+the latter inside the target using the full guest constraints.
+Wheel preparation and the target's Python agent installation still require
+package repository access. Target RPM resolution is offline, as described below.
+
+No stage specifies `USER`: build and runtime users are inherited from the
+base or supplied by the container platform. RPM installation still needs the
+builder's normal image-build permissions. Root inside the emulated VM is
+separate from outer-container privileges.
+
+## Package inventory
+
+As in EDPM, the image's RPMs are declared in `bindeps.txt` and the appliance's
+build tooling in `builddeps.txt`. `build.sh` collects exactly those two file
+names into `rpms.in.yaml`, so they are the only place a package can be
+declared and still be pinned by the downstream RPM lockfile. The compilers
+used for the wheels and for `sgdisk` are in the project-level
+`containers/diskimage-builder/builddeps.txt` for the same reason.
+
+`bindeps.txt` has two sections. The first is the source filesystem baseline
+and is installed by `os_source`. The second, below the
+`# === Requested by elements` marker, is what the Octavia and DIB elements
+install inside the appliance: it is downloaded into the local repository but
+not installed into the source filesystem, so the elements run as they do
+upstream. The Containerfile parses that marker, and
+`tests/test_rpm_repo.py` checks both the marker and that nothing in either
+file is missing from `rpms.in.yaml`.
+
+Legacy package names from the upstream package maps are recorded under their
+EL10 equivalents (`python3-devel`, `python3`, `python3-pyyaml`): an
+unresolvable name would break lockfile generation as well as the offline
+repository.
+
+## Local RPM repository
+
+`os_source` downloads RPM payloads for the whole inventory with
+`dnf download --resolve --alldeps`.
+`--alldeps` includes dependencies already installed in the container.
+Additional `--downloadonly` transactions against the existing source RPM database
+and an empty installroot capture two cases that `dnf download` alone misses:
+upgrades of inherited exact-version dependencies (such as `glibc-langpack-en`
+and `python-unversioned-command`), and rich conditional dependencies (such as
+RPM's SELinux plugin and dracut's TPM tools). None of these passes installs the
+target packages.
+`createrepo_c` generates metadata in `/opt/amphora-rpms`; putting it outside
+`/var/cache` preserves it during source-disk sanitization. `packages.txt` in
+that directory records the downloaded RPM versions.
+An explicit OS-stage cache token also invalidates source-qcow2 generation when
+the mounted OS stage changes; it is excluded from the disk under `/tmp`.
+
+The default build sets `AMPHORA_OFFLINE_RPMS=1`, selecting the
+`amphora-rpm-repo` element. Before the first target package operation, that
+element temporarily changes DNF's `reposdir` to a directory containing only
+the `file:///opt/amphora-rpms` repository. This also covers direct `dnf` calls,
+not just `install-packages`. Missing metadata or packages must fail the build;
+external repositories are not a fallback. General package updates are skipped.
+The local repo uses `gpgcheck=0`, matching the upstream base's `rpms.repo`
+repositories; this does not add a downstream RPM signing policy.
+
+Cleanup runs after finalise, so GRUB and dracut still have access to the RPMs.
+It restores the original DNF configuration and removes the local repository
+and its temporary configuration from the final amphora filesystem.
+
+When updating the pinned sources, review `bindeps.txt`. The test
+suite checks declarative requests using the prepared DIB/Octavia manifests,
+architecture/install-type filters, and both package-mapping layers. Scripted
+requests also need review; a missing request must not be hidden by network
+fallback. The older independent source-image variant does not enable this
+element and retains its online RPM behavior.
 
 ## Restricted build environment
 
@@ -57,13 +134,19 @@ KVM; CPU/memory/time quotas can still prevent a build in a restricted CI job.
 
 The stages are:
 
-* `tooling`: install patched DIB, the pinned Octavia sources, a CentOS kernel,
+* `os_source`: extend `openstack-base` with baseline packages and a local RPM
+  repository covering the amphora element requests and their dependency closure.
+* `wheels`: build patched DIB and any project overrides, then their constrained
+  dependency wheels.
+* `tooling`: install DIB offline, the pinned Octavia sources, a kernel,
   and guest build tools; compile the missing `sgdisk` from pinned source.
 * `emulator`: use CentOS's QEMU package if it advertises TCG. Otherwise compile
   the pinned QEMU checkout with TCG and libslirp, without KVM. QEMU's own wrap
   files pin its build-time subprojects. `FORCE_SOURCE_QEMU=1` tests this fallback.
 * `appliance`: generate a boot initramfs with dracut, then use `mkfs.ext4 -d`
   to populate an appliance filesystem from `tooling`, **without mounting it**.
+* `source` / `inputs`: assemble a sanitized, partitioned source qcow2 from
+  `os_source` and transport it and the scoped elements on a read-only disk.
 * `build`: boot that filesystem with `-accel tcg -cpu max`, a private writable
   root overlay, a work disk, and a read-only configuration disk. All loop,
   device-mapper, chroot, and mount operations occur inside the VM. Userspace
@@ -93,9 +176,23 @@ the appliance and test loop allocation, partitioning, device-mapper, formatting,
 mounting, chroot, qcow2 conversion, and extraction without downloading guest
 RPMs. **The smoke target is not an amphora image.** Full builds use the same
 appliance but execute the Octavia element sequence.
+`--target source-image` packages only the reusable input qcow2, not an amphora.
 
 Offline runner/failure-handling tests can be run from this directory with
 `python3 -m unittest discover -s tests -v`.
+
+The `os_source`, `appliance`, and `source-image` targets pass rootless Podman
+builds. All 38 tests pass with the collected RPM repository mounted into the
+prepared appliance, `--network none`, and `--cap-drop=all`. Package resolution
+also passes against the actual source RPM database with networking disabled;
+the integration tests cover an empty RPM database and missing-package rejection.
+The source disk passes checksum/integrity checks and contains the exact collected
+RPM manifest; artifact copy-out works with an explicitly selected non-root UID.
+Complete amphora qcow2 build and boot validation of the offline-RPM path is pending.
+
+The earlier CentOS-minimal and independent CentOS-source builds supplied the
+following validation results; they are not full-build validation of the current
+`openstack-base` source or revised wheel stages.
 
 Both the packaged and source-built QEMU paths have passed the appliance smoke
 test under rootless Podman with SELinux and the default seccomp policy enabled,
@@ -120,9 +217,14 @@ Build arguments for full builds:
 | `AMPHORA_WORK_DISK` | `32G` | Sparse work disk capacity, not amphora disk size |
 | `AMPHORA_TIMEOUT` | `6h` | QEMU time limit (`timeout` syntax) |
 | `IMAGE_NAME` | `amphora-x64-haproxy` | Artifact basename |
+| `AMPHORA_SOURCE_SIZE` | `4G` | Input source disk's virtual capacity |
+| `AMPHORA_IMAGE_SIZE` | `3` | Final amphora disk size in GiB |
 
-Guest RPMs come from the CentOS Stream 10 repositories configured by
-`centos-minimal`. DIB calculates the amphora filesystem size automatically.
+RPMs are collected from the repositories inherited from `openstack-base`
+during `os_source`; DIB later resolves them from the frozen local repository.
+The wrapper uses DIB's CentOS 10 element family, matching the current base's
+EL10 package repositories. OS identity files are inherited, not rewritten:
+the UBI-based `openstack-base` reports RHEL, not CentOS.
 Use `--no-cache` to rebuild against current repositories. Standard HTTP/HTTPS
 proxy and no-proxy variables are explicitly passed into the appliance; the
 rest of the container environment is not inherited. A proxy must be reachable

@@ -1,0 +1,9 @@
+#!/bin/bash
+# DIB runs cleanup outside the target, after finalise (including GRUB/dracut).
+set -euo pipefail
+root=${TARGET_ROOT:?}
+test "${root}" != /
+repo=${root}/opt/amphora-rpms
+test -s "${repo}/dnf.conf.original"
+sudo cp -p "${repo}/dnf.conf.original" "${root}/etc/dnf/dnf.conf"
+sudo rm -rf "${root}/etc/amphora-rpm-repos.d" "${repo}"

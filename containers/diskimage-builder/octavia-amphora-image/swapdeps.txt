@@ -1,0 +1,4 @@
+# Package swaps for the amphora source filesystem
+# Format: old-package new-package
+coreutils-single coreutils
+libcurl-minimal libcurl

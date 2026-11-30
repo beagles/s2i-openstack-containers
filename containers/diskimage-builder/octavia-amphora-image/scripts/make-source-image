@@ -16,6 +16,8 @@ trap 'rm -rf "${scratch}"' EXIT
 mkdir "${scratch}/root"
 # Preserve numeric ownership and file capabilities, but not container SELinux
 # labels. DIB relabels the final image inside the matching guest kernel.
+# Keep /opt/amphora-rpms: unlike transient /var/cache, it is a build input
+# used by target package operations through finalise, then removed by cleanup.
 tar -C "${os_root}" --numeric-owner --xattrs --xattrs-include='*' \
     --xattrs-exclude=security.selinux \
     --exclude='./dev/*' --exclude='./proc/*' --exclude='./sys/*' \

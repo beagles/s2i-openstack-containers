@@ -1,18 +1,23 @@
-# CentOS amphora from a source image
+# Amphora from a source image
 
-`Containerfile.source-image` is an opt-in alternative to the RPM-bootstrap
-build in `Containerfile`. It implements:
+The default `Containerfile` now uses `openstack-base` as `os_source` and builds
+its own appliance, source disk, and final amphora in one build. Follow
+[README.md](README.md) for that workflow. In particular, it does not require
+`APPLIANCE_IMAGE` or `CENTOS_SOURCE_IMAGE`.
+
+The older `Containerfile.source-image` remains an opt-in, two-step variant with
+an independent CentOS OS source. The common source-image flow is:
 
 ```text
-CentOS Stream 10 container + baseline RPMs
+OS container + baseline RPMs
     -> sanitized OS filesystem
     -> partitioned centos-source.qcow2 (no mounts)
     -> DIB_LOCAL_IMAGE + Octavia diskimage-create.sh inside the QEMU appliance
     -> amphora-x64-haproxy.qcow2
 ```
 
-The existing minimal and native ublk variants are unchanged. This variant
-uses the same capability-free QEMU/TCG boundary as the default build; source
+The native ublk variant is unchanged. Both source-image workflows
+use the capability-free QEMU/TCG boundary; source
 image extraction, loop devices, mounts, chroot and bootloader installation
 all run **inside the VM**, not on the container host.
 
@@ -20,14 +25,22 @@ all run **inside the VM**, not on the container host.
 
 The [EDPM support on the `dib` branch][edpm] separates an `os_source` container
 from its builder, installs a baseline package inventory, and passes that OS
-content to DIB. This variant follows that separation but assembles a qcow2,
-rather than passing EDPM's filesystem tarball directly to DIB. It deliberately
-does not inherit the full EDPM compute-node package set or hardening/partition
+content to DIB. These builds follow that separation but assemble a qcow2,
+rather than passing EDPM's filesystem tarball directly to DIB. They deliberately
+do not inherit the full EDPM compute-node package set or hardening/partition
 layout.
+
+The default Containerfile also follows EDPM's local-RPM-repository approach:
+it downloads the baseline plus the amphora element requests and their complete
+dependency closure, generates metadata, and carries the repository in the source
+disk under `/opt/amphora-rpms`. The default runner enables `amphora-rpm-repo`,
+which restricts target DNF operations to that repository and removes it during
+cleanup after finalise. See [README.md](README.md#local-rpm-repository).
+The older independent CentOS-source variant below does not enable this element.
 
 The downstream [RHEL `amphora.tdl`][rhel] converts the input disk to qcow2,
 sets `DIB_LOCAL_IMAGE`, and invokes Octavia with `-i rhel`. Here the source
-disk is assembled from a CentOS container using regular-file operations:
+disk is assembled from container OS content using regular-file operations:
 `sfdisk`, `mkfs.ext4 -d` with a partition offset, and `qemu-img convert`.
 Like the appliance filesystem, it needs no mount or loop device to create.
 Unlike the appliance, it has a partition table because DIB's image extraction
@@ -47,7 +60,7 @@ initramfs independent of the builder VM's hardware.
 [Octavia's script][octavia] rewrites `-i centos` to `centos-minimal`. That
 element bootstraps from RPMs and does not honor `DIB_LOCAL_IMAGE`.
 
-Only this variant sets `DIB_LOCAL_ELEMENTS_PATH` to
+Both source-image workflows set `DIB_LOCAL_ELEMENTS_PATH` to
 `source-image-elements`. Its scoped `centos-minimal` adapter depends on the
 upstream [`centos` element][centos], which extracts the supplied local qcow2,
 plus `dracut-regenerate`. Octavia still chooses the standard amphora elements,
@@ -59,7 +72,7 @@ attempt to reproduce its package inventory: the agent still comes from the
 pinned Octavia source, not downstream RPMs (`-p`), and SELinux remains
 permissive rather than downstream's `-e` enforcement.
 
-## Build
+## Older two-step CentOS variant
 
 Run from the repository root, with sources and constraints prepared as for
 the default build (see [README.md](README.md)). First package the existing
@@ -112,7 +125,7 @@ Do not upload that intermediate as an amphora.
 | `AMPHORA_MEMORY`, `AMPHORA_CPUS`, `AMPHORA_WORK_DISK`, `AMPHORA_TIMEOUT` | `4096`, `2`, `32G`, `6h` | Existing appliance runner settings |
 
 The source stage applies EDPM's `coreutils-single`/`libcurl-minimal` swaps
-when present, then installs `source-image-packages.txt`. Machine identity,
+when present, then installs the baseline section of `bindeps.txt`. Machine identity,
 SSH host keys, cloud-init state, container markers, caches, logs and
 container-specific mounts/network files are omitted from the disk.
 
@@ -147,7 +160,8 @@ podman run --rm --entrypoint python3 -v "$PWD:/tests:ro,Z" \
 These tests alone do not prove that the final amphora boots or works with an
 Octavia controller.
 
-Local validation has passed all 20 tests in the prepared tooling container,
+Earlier validation of the independent CentOS-source variant passed all 20
+then-existing tests in the prepared tooling container,
 rootless builds of the appliance and `source-image` targets, artifact copy-out,
 SHA256 verification and `qemu-img check`. The source artifact was approximately
 519 MiB with a 4 GiB virtual disk. The corrected full build produced an

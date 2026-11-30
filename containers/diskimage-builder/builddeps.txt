@@ -21,6 +21,25 @@ yum-utils
 
 guestfs-tools
 
+# Compilers and headers for the wheels built in this stage and for the
+# sgdisk build (no gdisk RPM exists for RHEL 10).
+gcc
+gcc-c++
+libuuid-devel
+make
+popt-devel
+python3-devel
+# Native build dependencies of the diskimage-builder wheel closure
+# (PyYAML, rpds-py) when no binary wheel matches the interpreter.
+cargo
+rust
+
+# Assembling the appliance disks and booting them: mke2fs/debugfs create and
+# read the input and output filesystems without loop devices or mounts, and
+# the system emulator runs the build (run-vm.sh, TCG unless /dev/kvm exists).
+qemu-img
+qemu-kvm
+
 # dosfstools
 # gdisk
 # kpartx

@@ -1,16 +1,32 @@
-# Host-side tools for bootstrapping a minimal guest and creating a bootable qcow2.
+# Package dependencies for running diskimage-builder inside the appliance.
+#
+# These are installed in the build appliance only (the guest stage) and are
+# not part of the produced amphora image. The appliance boots a bare
+# initramfs and a root filesystem built from this stage, so it also needs
+# the kernel and the dracut modules used to generate that initramfs.
+#
+# The compilers used to build sgdisk and the Python wheels are deliberately
+# absent: those run in the build stage, from the project-level
+# builddeps.txt, and only their output is copied into the appliance.
+
 binutils
 bzip2
+cpio
 curl
 device-mapper
 dnf
 # yum-minimal uses dnf download to fetch bootstrap RPMs.
 dnf-plugins-core
 dosfstools
+dracut
 e2fsprogs
 findutils
 git
+iproute
+kernel-core
+kernel-modules-core
 kpartx
+lvm2
 procps-ng
 qemu-img
 sudo
@@ -19,17 +35,3 @@ util-linux
 which
 xfsprogs
 xz
-# The appliance uses a packaged kernel; no host modules or devices are used.
-cpio
-dracut
-iproute
-kernel-core
-kernel-modules-core
-# Runtime libraries for the source-built QEMU on the container side.
-libslirp
-glib2
-# Compile sgdisk (not packaged in RHEL 10).
-gcc-c++
-libuuid-devel
-make
-popt-devel

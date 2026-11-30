@@ -117,6 +117,7 @@ class ApplianceRunnerTest(unittest.TestCase):
         source.write_text("mock input disk")
         result = self.run_appliance(AMPHORA_BUILD_METHOD="source-image",
                                     AMPHORA_SOURCE_DISK=str(source),
+                                    AMPHORA_OFFLINE_RPMS="1",
                                     AMPHORA_IMAGE_SIZE="5")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
@@ -128,6 +129,7 @@ class ApplianceRunnerTest(unittest.TestCase):
         config = self.config.read_text()
         self.assertIn("export AMPHORA_BUILD_METHOD=source-image\n", config)
         self.assertIn("export AMPHORA_IMAGE_SIZE=5\n", config)
+        self.assertIn("export AMPHORA_OFFLINE_RPMS=1\n", config)
         self.assertNotIn("AMPHORA_SOURCE_DISK", config)
 
     def test_source_image_requires_nonempty_input_disk(self):
@@ -142,6 +144,8 @@ class ApplianceRunnerTest(unittest.TestCase):
 
     def test_invalid_source_configuration(self):
         for settings in ({"AMPHORA_BUILD_METHOD": "unknown"},
+                         {"AMPHORA_OFFLINE_RPMS": "unknown"},
+                         {"AMPHORA_OFFLINE_RPMS": "1"},
                          {"AMPHORA_IMAGE_SIZE": "0"},
                          {"AMPHORA_IMAGE_SIZE": "3;false"},
                          {"AMPHORA_BUILD_METHOD": "source-image",

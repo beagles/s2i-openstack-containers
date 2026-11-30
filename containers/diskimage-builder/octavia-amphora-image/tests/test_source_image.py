@@ -84,6 +84,15 @@ class SourceInvocationTest(unittest.TestCase):
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
         self.assertFalse(any(call["tool"] == "qemu-img" for call in calls))
 
+    def test_offline_rpms_selects_the_repository_element(self):
+        result = self.run_builder(AMPHORA_OFFLINE_RPMS="1",
+                                  DIB_LOCAL_ELEMENTS="existing-element")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+        wrapper = next(call for call in calls if call["tool"] == "bash")
+        self.assertEqual(wrapper["env"]["DIB_LOCAL_ELEMENTS"],
+                         "existing-element amphora-rpm-repo")
+
     def test_missing_source_fails_before_octavia(self):
         self.source.unlink()
         self.assertNotEqual(self.run_builder().returncode, 0)
@@ -118,6 +127,10 @@ import diskimage_builder
 from diskimage_builder.element_dependencies import get_elements
 
 args = sys.argv[1:]
+# The wrapper probes installed DIB when no source checkout is present.
+if args == ["--version"]:
+    print("disk-image-create test stub")
+    sys.exit(0)
 # Match DIB's vm/amd64 default-block-device expansion before resolution.
 elements = args[-1].split() + ["block-device-mbr"]
 paths = (os.environ["ELEMENTS_PATH"] + ":" +
@@ -132,9 +145,9 @@ Path(args[args.index("-o") + 1]).touch()
                        OCTAVIA_REPO_PATH=str(octavia),
                        DIB_LOCAL_ELEMENTS_PATH=str(ROOT / "source-image-elements"),
                        DIB_LOCAL_IMAGE=str(root / "source.qcow2"),
+                       DIB_LOCAL_ELEMENTS="amphora-rpm-repo",
                        TEST_RESULT=str(result_path))
             env.pop("DIB_ELEMENTS", None)
-            env.pop("DIB_LOCAL_ELEMENTS", None)
             result = subprocess.run(
                 ["bash", str(wrapper), "-a", "amd64", "-i", "centos",
                  "-d", "10-stream", "-f", "-s", "3", "-w", str(root),
@@ -144,7 +157,7 @@ Path(args[args.index("-o") + 1]).touch()
             expanded = json.loads(result_path.read_text())
             self.assertEqual(expanded["centos-minimal"],
                              str(ROOT / "source-image-elements/centos-minimal"))
-            for element in ("centos", "dracut-regenerate",
+            for element in ("centos", "dracut-regenerate", "amphora-rpm-repo",
                             "selinux-permissive", "disable-makecache"):
                 self.assertIn(element, expanded)
             self.assertNotIn("yum-minimal", expanded)
@@ -159,6 +172,7 @@ class SourceDiskTest(unittest.TestCase):
             root = Path(tmp)
             source = root / "os"
             for directory in ("etc/ssh", "etc/default", "var/lib/cloud",
+                              "opt/amphora-rpms/repodata", "var/cache/dnf",
                               "var/log", "usr/bin"):
                 (source / directory).mkdir(parents=True)
             for name in (".dockerenv", "etc/machine-id", "etc/fstab",
@@ -168,6 +182,9 @@ class SourceDiskTest(unittest.TestCase):
             (source / "etc/os-release").write_text("ID=centos\nVERSION_ID=10\n")
             (source / "etc/default/grub").write_text(
                 "GRUB_ENABLE_BLSCFG=true\nGRUB_TIMEOUT=5\n")
+            (source / "opt/amphora-rpms/repodata/repomd.xml").write_text("local repo")
+            (source / "opt/amphora-rpms/package.rpm").write_text("RPM payload")
+            (source / "var/cache/dnf/transient").write_text("must not ship")
             output = root / "source.qcow2"
             result = subprocess.run(
                 ["bash", str(ROOT / "scripts/make-source-image"), str(source),
@@ -200,9 +217,12 @@ class SourceDiskTest(unittest.TestCase):
             self.assertEqual(cat("/etc/machine-id").stdout, "")
             self.assertEqual(cat("/etc/default/grub").stdout,
                              "GRUB_TIMEOUT=5\nGRUB_ENABLE_BLSCFG=false\n")
+            self.assertEqual(cat("/opt/amphora-rpms/repodata/repomd.xml").stdout,
+                             "local repo")
+            self.assertEqual(cat("/opt/amphora-rpms/package.rpm").stdout, "RPM payload")
             for name in ("/.dockerenv", "/etc/fstab", "/etc/hosts",
                          "/etc/ssh/ssh_host_rsa_key", "/var/log/build.log",
-                         "/var/lib/cloud/instance-id"):
+                         "/var/lib/cloud/instance-id", "/var/cache/dnf/transient"):
                 self.assertIn("File not found", cat(name).stderr, name)
             self.assertFalse(list(root.glob("source-image.*")))
 
