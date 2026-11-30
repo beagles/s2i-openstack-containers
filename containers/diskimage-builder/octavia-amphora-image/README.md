@@ -99,14 +99,17 @@ versions.
 An explicit OS-stage cache token also invalidates source-qcow2 generation when
 the mounted OS stage changes; it is excluded from the disk under `/tmp`.
 
-The default build sets `AMPHORA_OFFLINE_RPMS=1`, selecting the `amphora-s2i`
-element. Like `edpm-s2i` and `ipa-s2i`, its `extra-data.d/05-local-repo` moves
-the distribution repository configuration aside and leaves only the
+`guest/amphora-builder.env` always selects the `amphora-s2i` element through
+`DIB_LOCAL_ELEMENTS`; there is no online mode to fall back to. Like
+`edpm-s2i` and `ipa-s2i`, its `extra-data.d/05-local-repo` moves the
+distribution repository configuration aside and leaves only the
 `file:///var/cache/amphora-repo` repository in `/etc/yum.repos.d`. It
 additionally hardens the chroot's `dnf.conf` (`reposdir`,
 `skip_if_unavailable`, `strict`), because Octavia's elements also call `dnf`
-directly rather than through `install-packages`. Missing metadata or packages must fail the build;
-external repositories are not a fallback. General package updates are skipped.
+directly rather than through `install-packages`. Missing metadata or
+packages fail the build; external repositories are not a fallback, and the
+guest has no network device to reach one with. General package updates are
+skipped.
 The local repo uses `gpgcheck=0`, matching the upstream base's `rpms.repo`
 repositories; this does not add a downstream RPM signing policy.
 
