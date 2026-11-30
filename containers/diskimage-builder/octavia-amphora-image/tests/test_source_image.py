@@ -11,92 +11,58 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MOCK = r'''#!/usr/bin/env python3
-import json
-import os
-from pathlib import Path
-import sys
-
-tool = Path(sys.argv[0]).name
-with open(os.environ["MOCK_CALLS"], "a") as stream:
-    stream.write(json.dumps({
-        "tool": tool, "args": sys.argv[1:],
-        "env": {key: value for key, value in os.environ.items()
-                if key.startswith("DIB_")},
-    }) + "\n")
-if tool == "git":
-    print("pinned-octavia-commit")
-if tool == "bash":
-    sys.exit(int(os.environ.get("MOCK_OCTAVIA_STATUS", "0")))
-'''
+INIT = (ROOT / "guest/init").read_text()
+BUILDER_ENV = {
+    line.split("=", 1)[0].strip(): line.split("=", 1)[1].strip()
+    for line in (ROOT / "guest/amphora-builder.env").read_text().splitlines()
+    if line.strip() and not line.startswith("#") and "=" in line
+}
 
 
-class SourceInvocationTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="amphora-source-test-")
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.bin = self.root / "bin"
-        self.bin.mkdir()
-        mock = self.bin / "mock"
-        mock.write_text(MOCK)
-        mock.chmod(0o755)
-        for name in ("git", "bash", "qemu-img", "disk-image-create"):
-            (self.bin / name).symlink_to(mock)
-        self.calls = self.root / "calls"
-        self.source = self.root / "source.qcow2"
-        self.source.write_text("mock image")
+class GuestBuildTest(unittest.TestCase):
+    """The guest is PID 1 in an offline VM, so its contract is declarative."""
 
-    def run_builder(self, **settings):
-        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
-                   MOCK_CALLS=str(self.calls), AMPHORA_BUILD_METHOD="source-image",
-                   DIB_LOCAL_IMAGE=str(self.source), IMAGE_NAME="test-amphora",
-                   AMPHORA_IMAGE_SIZE="4")
-        env.update(settings)
-        return subprocess.run(["/bin/bash", str(ROOT / "scripts/build-image")],
-                              env=env, capture_output=True, text=True)
+    def test_inputs_come_from_the_read_only_input_disk(self):
+        self.assertEqual(BUILDER_ENV["DIB_LOCAL_IMAGE"],
+                         "/data/centos-source.qcow2")
+        self.assertEqual(BUILDER_ENV["DIB_LOCAL_ELEMENTS_PATH"], "/data/elements")
+        self.assertEqual(BUILDER_ENV["DIB_LOCAL_ELEMENTS"], "amphora-s2i")
+        self.assertEqual(BUILDER_ENV["DIB_AMPHORA_WHEELS_DIR"], "/data/wheels")
+        self.assertEqual(BUILDER_ENV["DIB_AMPHORA_CONSTRAINTS_FILE"],
+                         "/amphora-upper-constraints.txt")
+        self.assertEqual(BUILDER_ENV["DIB_REPOLOCATION_upper_constraints"],
+                         "file:///amphora-upper-constraints.txt")
+        self.assertEqual(BUILDER_ENV["DIB_INSTALLTYPE_octavia_lib"], "package")
+
+    def test_disks_are_mounted_by_label_as_run_vm_sh_creates_them(self):
+        self.assertIn("mount -t ext4 LABEL=dib-out /work", INIT)
+        self.assertIn("mount -t ext4 -o ro LABEL=dib-data /data", INIT)
+        self.assertIn('echo "${status}" > /work/status', INIT)
+
+    def test_guest_does_not_configure_networking(self):
+        for pattern in ("ip addr", "ip route", "resolv.conf", "virtio_net",
+                        "proxy"):
+            self.assertNotIn(pattern, INIT.replace("haproxy", ""))
 
     def test_calls_upstream_wrapper_with_local_image(self):
-        result = self.run_builder()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
-        wrapper = next(call for call in calls if call["tool"] == "bash")
-        self.assertEqual(wrapper["args"], [
-            "/src/octavia/diskimage-create/diskimage-create.sh",
-            "-a", "amd64", "-i", "centos", "-d", "10-stream", "-f", "-s", "4",
-            "-c", "/work/dib-cache", "-w", "/work",
-            "-o", "/work/output/test-amphora.qcow2", "-t", "qcow2",
-        ])
-        self.assertEqual(wrapper["env"]["DIB_LOCAL_IMAGE"], str(self.source))
-        self.assertEqual(wrapper["env"]["DIB_LOCAL_ELEMENTS_PATH"],
-                         "/source-image/elements")
-        self.assertEqual(wrapper["env"]["DIB_REPOREF_amphora_agent"],
-                         "pinned-octavia-commit")
-        self.assertEqual(wrapper["env"]["DIB_REPOLOCATION_upper_constraints"],
-                         "file:///amphora-upper-constraints.txt")
-        self.assertEqual(wrapper["env"]["DIB_INSTALLTYPE_octavia_lib"], "package")
-        self.assertFalse(any(call["tool"] == "disk-image-create" for call in calls))
-        self.assertEqual(calls[-1]["tool"], "qemu-img")
+        invocation = INIT[INIT.index("diskimage-create.sh"):]
+        invocation = invocation[:invocation.index("status=$?")]
+        for flag in ("-a amd64", "-i centos", "-d 10-stream",
+                     '-s "${AMPHORA_IMAGE_SIZE}"', "-c /work/dib-cache",
+                     "-w /work", '-o "/work/${IMAGE_NAME}.qcow2"', "-t qcow2"):
+            self.assertIn(flag, invocation)
+        self.assertIn('qemu-img check "/work/${IMAGE_NAME}.qcow2"', INIT)
 
-    def test_wrapper_failure_is_not_hidden_by_check(self):
-        result = self.run_builder(MOCK_OCTAVIA_STATUS="7")
-        self.assertEqual(result.returncode, 7)
-        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
-        self.assertFalse(any(call["tool"] == "qemu-img" for call in calls))
-
-    def test_offline_rpms_selects_the_repository_element(self):
-        result = self.run_builder(AMPHORA_OFFLINE_RPMS="1",
-                                  DIB_LOCAL_ELEMENTS="existing-element")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
-        wrapper = next(call for call in calls if call["tool"] == "bash")
-        self.assertEqual(wrapper["env"]["DIB_LOCAL_ELEMENTS"],
-                         "existing-element amphora-s2i")
+    def test_agent_commit_comes_from_the_pinned_checkout(self):
+        self.assertEqual(BUILDER_ENV["DIB_REPOLOCATION_amphora_agent"],
+                         "/src/octavia")
+        self.assertIn(
+            'DIB_REPOREF_amphora_agent=$(git -C "${DIB_REPOLOCATION_amphora_agent}"'
+            " rev-parse HEAD)", INIT)
 
     def test_missing_source_fails_before_octavia(self):
-        self.source.unlink()
-        self.assertNotEqual(self.run_builder().returncode, 0)
-        self.assertFalse(self.calls.exists())
+        self.assertLess(INIT.index('test -s "${DIB_LOCAL_IMAGE}"'),
+                        INIT.index("diskimage-create.sh"))
 
     def test_scoped_element_delegates_to_image_based_centos(self):
         element = ROOT / "elements/centos-minimal"

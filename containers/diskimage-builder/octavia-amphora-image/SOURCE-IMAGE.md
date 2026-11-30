@@ -121,7 +121,7 @@ Do not upload that intermediate as an amphora.
 | `AMPHORA_SOURCE_SIZE` | `4G` | Input disk's virtual capacity; must fit the baseline OS |
 | `AMPHORA_IMAGE_SIZE` | `3` | Final amphora disk size in GiB, passed to Octavia's `-s` |
 | `IMAGE_NAME` | `amphora-x64-haproxy` | Final artifact basename |
-| `AMPHORA_MEMORY`, `AMPHORA_CPUS`, `AMPHORA_WORK_DISK`, `AMPHORA_TIMEOUT` | `4096`, `2`, `32G`, `6h` | Existing appliance runner settings |
+| `VM_MEMORY`, `VM_CPUS`, `VM_OUT_KB`, `VM_TIMEOUT` | `4096`, `2`, `33554432`, `21600` | Shared run-vm.sh settings |
 
 The source stage applies EDPM's `coreutils-single`/`libcurl-minimal` swaps
 when present, then installs the baseline section of `bindeps.txt`. Machine identity,

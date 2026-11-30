@@ -1,0 +1,131 @@
+#!/bin/bash
+# PID 1 for the amphora-x64-haproxy diskimage-builder appliance VM.
+#
+# Booted by run-vm.sh with virtio disks, identified by filesystem label
+# (these must match the run-vm.sh defaults):
+#   dib-root   the appliance root filesystem, booted through a throwaway
+#              overlay because it is too large to hold in guest RAM
+#   dib-data   read-only ext4 disk with the build inputs (source qcow2,
+#              local elements and the pre-built wheels)
+#   dib-out    read-write ext4 disk where the build publishes /status and
+#              its artifacts for the host to collect
+#
+# The host extracts those files with debugfs, so no loop devices or mount
+# privileges are needed outside the VM. The guest is booted with -nic none:
+# anything the build needs has to be on the input disk.
+
+set -uo pipefail
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+export HOME=/root LANG=C.UTF-8
+
+log() { echo "### $*"; }
+die() { echo "### FATAL: $*" >&2; exit 1; }
+
+mount_pseudo_fs() {
+    mkdir -p /proc /sys /dev /run /tmp || return 1
+    mountpoint -q /proc || mount -t proc proc /proc || return 1
+    mountpoint -q /sys || mount -t sysfs sysfs /sys || return 1
+    mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev || return 1
+    # There is no udev/systemd here, so create the /dev/fd links that bash
+    # process substitution (used by disk-image-create) depends on.
+    ln -sfn /proc/self/fd /dev/fd || return 1
+    ln -sfn /proc/self/fd/0 /dev/stdin || return 1
+    ln -sfn /proc/self/fd/1 /dev/stdout || return 1
+    ln -sfn /proc/self/fd/2 /dev/stderr || return 1
+    mkdir -p /dev/pts /dev/shm || return 1
+    mount -t devpts devpts /dev/pts || return 1
+    mount -t tmpfs tmpfs /dev/shm || return 1
+    mount -t tmpfs tmpfs /run || return 1
+    chmod 1777 /tmp /var/tmp || return 1
+}
+
+finish() {
+    local status=${1:-1}
+    echo "${status}" > /work/status
+    sync
+    umount /work || true
+    umount /data 2>/dev/null || true
+    log "build finished with status ${status}"
+    # systemctl --force falls back to the reboot syscall when no systemd
+    # manager is running; sysrq is the fallback if that does not take effect.
+    poweroff -f || true
+    echo 1 > /proc/sys/kernel/sysrq 2>/dev/null || true
+    echo o > /proc/sysrq-trigger 2>/dev/null || true
+    sleep 10
+}
+
+log "starting build appliance"
+mount_pseudo_fs || die "mounting pseudo filesystems"
+
+# virtio and ext4 are modules in the EL kernel and there is no udev here.
+# The root disk is already live, so only the build's own modules are loaded.
+modprobe loop || die "loading loop"
+modprobe dm_mod || die "loading dm_mod"
+modprobe virtio_rng 2>/dev/null || true
+
+mkdir -p /data /work
+mount -t ext4 LABEL=dib-out /work || die "mounting dib-out"
+
+# DIB environment, see guest/amphora-builder.env
+set -a
+# shellcheck source=/dev/null
+. /etc/amphora-builder.env
+set +a
+
+# The smoke target boots the same appliance to prove that the privileged
+# operations the outer container cannot perform work in here.
+if grep -qw amphora.smoke /proc/cmdline; then
+    log "running appliance smoke test"
+    status=0
+    (
+        set -euo pipefail
+        truncate -s 128M /work/smoke.raw
+        device=$(losetup --find --show /work/smoke.raw)
+        sgdisk -o -n 1:2048:0 "${device}"
+        kpartx -av "${device}"
+        dmsetup --noudevsync mknodes
+        partition="/dev/mapper/${device##*/}p1"
+        mkfs.ext4 -q "${partition}"
+        mkdir -p /work/mnt
+        mount "${partition}" /work/mnt
+        echo 'amphora appliance smoke test' > /work/mnt/success
+        chroot / /bin/true
+        umount /work/mnt
+        kpartx -d "${device}"
+        losetup -d "${device}"
+        qemu-img convert -f raw -O qcow2 /work/smoke.raw "/work/${IMAGE_NAME}.qcow2"
+        qemu-img check "/work/${IMAGE_NAME}.qcow2"
+        rm -f /work/smoke.raw
+    ) || status=$?
+    cd /
+    finish "${status}"
+    exit 0
+fi
+
+mount -t ext4 -o ro LABEL=dib-data /data || die "mounting dib-data"
+test -s "${DIB_LOCAL_IMAGE}" || die "no source image at ${DIB_LOCAL_IMAGE}"
+
+# The amphora agent is installed from the pinned checkout in the appliance
+# rather than cloned, so DIB needs the commit it is at.
+DIB_REPOREF_amphora_agent=$(git -C "${DIB_REPOLOCATION_amphora_agent}" rev-parse HEAD) ||
+    die "reading the Octavia commit"
+export DIB_REPOREF_amphora_agent
+
+log "building ${IMAGE_NAME}"
+status=0
+# Octavia's own wrapper selects the amphora element sequence, so the build
+# differs from an upstream one only in the elements added through
+# DIB_LOCAL_ELEMENTS and in the root filesystem source.
+cd /work || die "changing to /work"
+bash "${DIB_REPOLOCATION_amphora_agent}/diskimage-create/diskimage-create.sh" \
+    -a amd64 -i centos -d 10-stream -f -s "${AMPHORA_IMAGE_SIZE}" \
+    -c /work/dib-cache -w /work -o "/work/${IMAGE_NAME}.qcow2" -t qcow2 ||
+    status=$?
+if [[ ${status} == 0 ]]; then
+    qemu-img check "/work/${IMAGE_NAME}.qcow2" || status=$?
+fi
+cd / || true
+
+finish "${status}"

@@ -28,6 +28,7 @@ kernel-modules-core
 kpartx
 lvm2
 procps-ng
+python3-pip
 qemu-img
 sudo
 tar

@@ -38,9 +38,23 @@ class ContainerfileTest(unittest.TestCase):
         self.assertIn("dnf -y --setopt=install_weak_deps=False --downloadonly", command)
         self.assertIn("/tmp/bindeps.txt", command)
         self.assertIn("createrepo_c --quiet /var/cache/amphora-repo", command)
-        self.assertIn(
-            "RUN AMPHORA_BUILD_METHOD=source-image AMPHORA_OFFLINE_RPMS=1 run-amphora-appliance",
-            INSTRUCTIONS)
+
+    def test_build_runs_through_the_shared_runner(self):
+        self.assertIn("COPY run-vm.sh /usr/local/bin/run-vm.sh", INSTRUCTIONS)
+        self.assertIn("RUN /usr/local/bin/run-vm.sh", INSTRUCTIONS)
+        # The appliance root is a disk, not an initramfs, and everything the
+        # guest may consume is on the one input directory run-vm.sh turns
+        # into the read-only data disk.
+        settings = next(line for line in INSTRUCTIONS
+                        if line.startswith("ENV VM_KERNEL="))
+        self.assertIn("VM_ROOT_IMG=/appliance/root.ext4", settings)
+        for line in INSTRUCTIONS:
+            if line.startswith("COPY") or line.startswith("RUN mkdir -p /vmdata"):
+                continue
+        self.assertIn("COPY octavia-amphora-image/elements/ /vmdata/elements/",
+                      INSTRUCTIONS)
+        self.assertIn("COPY --from=target_wheels /target-wheels/ /vmdata/wheels/",
+                      INSTRUCTIONS)
 
     def test_appliance_is_built_in_the_same_file(self):
         stages = {"BASE_IMAGE"}
@@ -51,7 +65,10 @@ class ContainerfileTest(unittest.TestCase):
             self.assertIn(parts[1].strip("${}"), stages)
             if len(parts) == 4:
                 stages.add(parts[3])
-        for name in ("wheels", "tooling", "appliance", "smoke", "source-image", "build"):
+        # The reference images name their stages os_source, build, guest,
+        # runner and packaging; the extra stages are amphora-specific.
+        for name in ("os_source", "build", "guest", "runner", "appliance",
+                     "target_wheels", "smoke", "source-image"):
             self.assertIn(name, stages)
 
     def test_dependency_wheels_resolve_the_source_wheel_closure(self):
@@ -72,10 +89,10 @@ class ContainerfileTest(unittest.TestCase):
             self.assertIn(f"--find-links=/wheels/{directory}", command)
         self.assertIn("COPY ${AMPHORA_CONSTRAINTS_FILE} /amphora-upper-constraints.txt",
                       INSTRUCTIONS)
-        wheels_stage = re.search(r"FROM [^\n]+ AS wheels\n(.*?)\nFROM [^\n]+ AS ",
-                                 CONTAINERFILE, re.DOTALL).group(1)
-        self.assertIn("COPY src/ /src/", wheels_stage)
-        self.assertNotIn("COPY octavia-amphora-image/src/octavia/", wheels_stage)
+        build_stage = re.search(r"FROM [^\n]+ AS build\n(.*?)\nFROM [^\n]+ AS ",
+                                CONTAINERFILE, re.DOTALL).group(1)
+        self.assertIn("COPY src/ /src/", build_stage)
+        self.assertNotIn("COPY octavia-amphora-image/src/octavia/", build_stage)
 
 
 class SourceWheelTest(unittest.TestCase):

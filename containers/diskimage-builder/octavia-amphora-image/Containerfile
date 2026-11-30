@@ -1,10 +1,12 @@
 ARG BASE_IMAGE=localhost/openstack/openstack-base:latest
 
-# Like EDPM's os_source, keep the target OS separate from builder tooling.
-# Inherit the supported base's packages and repository configuration, not
-# the DIB/QEMU appliance filesystem.
+# RPM-only image: provides the filesystem content used as source data for
+# building amphora-x64-haproxy qcow2 images.
 FROM ${BASE_IMAGE} AS os_source
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+LABEL summary="Amphora OS image content" \
+      io.k8s.description="Container image providing filesystem content for amphora-x64-haproxy qcow2 image builds"
 
 # openstack-base uses a minimal image without the full dnf command.
 RUN microdnf -y install dnf && microdnf clean all
@@ -74,10 +76,10 @@ RUN for kernel in /usr/lib/modules/*/vmlinuz; do \
 # It lives in /tmp, which is excluded from the source disk.
 RUN date +%s%N > /tmp/os-source-id
 
-# Build patched project wheels separately from their dependency closure,
-# as in EDPM. Only project-level sources (DIB and overrides) belong here:
-# Octavia's amphora agent is installed by DIB inside the target image.
-FROM ${BASE_IMAGE} AS wheels
+# --- Build stage ---
+# Everything the appliance and the build inputs are made of: the compilers,
+# the wheels, sgdisk and the tools that assemble the disks.
+FROM ${BASE_IMAGE} AS build
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG CONSTRAINTS_FILE=requirements.lock
 ARG SOURCE_VERSION_STREAM=master
@@ -128,13 +130,24 @@ RUN for pkg in /src/*/ /src/overrides/*/; do \
 RUN pip3 wheel --no-cache-dir -c /tmp/build-constraints.txt \
       --find-links=/wheels/pkgs --wheel-dir=/wheels/deps /wheels/pkgs/*.whl
 
-# Python dependencies of the amphora agent, prepared here so that the
-# guest, which has no network device, can install them. This mirrors the
-# wheel handover in elements/ipa-s2i: the agent itself is installed by DIB
-# from the pinned Octavia checkout, these are the packages it imports.
-# They are resolved under the full upstream amphora constraints, which are
+# Assemble the source filesystem into a partitioned qcow2, using regular
+# files only: no mounts, loop devices or chroot. This is the amphora
+# equivalent of EDPM's os_source tarball, in the form DIB's centos element
+# consumes through DIB_LOCAL_IMAGE.
+COPY --from=os_source /tmp/os-source-id /tmp/os-source-id
+COPY octavia-amphora-image/scripts/make-source-image /usr/local/bin/make-amphora-source-image
+ARG AMPHORA_SOURCE_SIZE=4G
+RUN --mount=from=os_source,src=/,dst=/os-source,ro \
+    bash /usr/local/bin/make-amphora-source-image /os-source /build/centos-source.qcow2
+
+# --- Target wheel stage ---
+# Python dependencies of the amphora agent, prepared here so that the guest,
+# which has no network device, can install them. This mirrors the wheel
+# handover in elements/ipa-s2i: the agent itself is installed by DIB from
+# the pinned Octavia checkout, these are the packages it imports. They are
+# resolved under the full upstream amphora constraints, which are
 # deliberately a different set from the reduced DIB tooling lockfile.
-FROM wheels AS target_wheels
+FROM build AS target_wheels
 ARG SOURCE_VERSION_STREAM=master
 ARG AMPHORA_CONSTRAINTS_FILE=upper-constraints.txt.${SOURCE_VERSION_STREAM}
 COPY ${AMPHORA_CONSTRAINTS_FILE} /amphora-upper-constraints.txt
@@ -147,20 +160,28 @@ RUN pip3 wheel --no-cache-dir -c /amphora-upper-constraints.txt \
     mkdir -p /target-wheels/pkgs && \
     rm /tmp/octavia-requirements.txt
 
-FROM ${BASE_IMAGE} AS tooling
+# --- Build appliance stage ---
+# A root filesystem containing diskimage-builder and the pinned Octavia
+# checkout. It is booted by run-vm.sh in the stages below, which gives DIB a
+# real kernel, loop devices, device mapper and writable pseudo-filesystems.
+# Starting from os_source keeps the appliance kernel and the kernel modules
+# of the produced image the same.
+FROM os_source AS guest
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG SOURCE_VERSION_STREAM=master
 ARG AMPHORA_CONSTRAINTS_FILE=upper-constraints.txt.${SOURCE_VERSION_STREAM}
-COPY ${AMPHORA_CONSTRAINTS_FILE} /amphora-upper-constraints.txt
-COPY octavia-amphora-image/sources.txt /source-versions/image.txt
-COPY octavia-amphora-image/src/octavia/ /src/octavia/
+
+# Tooling that is only needed by the appliance to create the partitioned
+# qcow2 (partition table, filesystem and image conversion tools). It is
+# installed here rather than in the os_source stage so that it does not end
+# up in the produced image.
 COPY octavia-amphora-image/builddeps.txt /tmp/builddeps.txt
 RUN pkgs=$(grep -vE '^#|^$' /tmp/builddeps.txt | tr '\n' ' ') && \
-    microdnf -y install ${pkgs} && microdnf clean all && rm /tmp/builddeps.txt
+    dnf -y install ${pkgs} && dnf clean all && rm /tmp/builddeps.txt
 
-COPY --from=wheels /build/sgdisk/ /
-COPY --from=wheels /wheels /wheels
-COPY --from=wheels /tmp/build-constraints.txt /tmp/build-constraints.txt
+COPY --from=build /build/sgdisk/ /
+COPY --from=build /wheels /wheels
+COPY --from=build /tmp/build-constraints.txt /tmp/build-constraints.txt
 # Installation is strictly offline and can only use the wheels above.
 ENV PIP_NO_BINARY=""
 RUN pip3 install --no-cache-dir --no-index --prefix=/usr \
@@ -168,42 +189,23 @@ RUN pip3 install --no-cache-dir --no-index --prefix=/usr \
       --find-links=/wheels/pkgs --find-links=/wheels/deps /wheels/pkgs/*.whl && \
     rm -rf /wheels /tmp/build-constraints.txt
 
-# Supply PBR's recorded version when DIB clones the shallow Octavia checkout.
+COPY ${AMPHORA_CONSTRAINTS_FILE} /amphora-upper-constraints.txt
+COPY octavia-amphora-image/sources.txt /source-versions/image.txt
+COPY octavia-amphora-image/src/octavia/ /src/octavia/
+# Supply PBR's recorded version when DIB installs the shallow checkout.
 RUN version=$(awk -v stream="${SOURCE_VERSION_STREAM}" \
       '$1 == stream && $2 == "octavia" { print $6; exit }' /source-versions/image.txt) && \
     test -n "${version}" && test "${version}" != '-' && \
     git -C /src/octavia tag -f "${version}" HEAD
-COPY octavia-amphora-image/scripts/appliance-init /usr/local/libexec/amphora-appliance-init
-COPY octavia-amphora-image/scripts/build-image /usr/local/libexec/amphora-build-image
-RUN chmod 0755 /usr/local/libexec/amphora-*
 
-# Prefer packaged QEMU with TCG; otherwise compile the pinned source.
-# Neither path needs KVM or elevated outer-container capabilities.
-FROM tooling AS emulator
-ARG FORCE_SOURCE_QEMU=0
-COPY octavia-amphora-image/qemubuilddeps.txt /tmp/qemubuilddeps.txt
-COPY octavia-amphora-image/src/qemu/ /src/qemu/
-RUN if [[ "${FORCE_SOURCE_QEMU}" != 1 ]] && \
-      microdnf -y install qemu-kvm-core && /usr/libexec/qemu-kvm -accel help | grep -qx tcg; then \
-      ln -s /usr/libexec/qemu-kvm /usr/local/bin/qemu-system-x86_64; \
-    else \
-      pkgs=$(grep -vE '^#|^$' /tmp/qemubuilddeps.txt | tr '\n' ' ') && \
-      microdnf -y install ${pkgs} && microdnf clean all && \
-      mkdir -p /src/qemu/build && cd /src/qemu/build && \
-      ../configure --prefix=/opt/qemu --target-list=x86_64-softmmu \
-        --without-default-features --enable-tcg --enable-slirp \
-        --disable-kvm --disable-rust --disable-docs --disable-werror && \
-      ninja -j2 qemu-system-x86_64 && \
-      install -D -m 0755 qemu-system-x86_64 /opt/qemu/bin/qemu-system-x86_64 && \
-      mkdir -p /opt/qemu/share/qemu && \
-      cp ../pc-bios/{bios-256k.bin,kvmvapic.bin,linuxboot_dma.bin,pvh.bin} /opt/qemu/share/qemu/ && \
-      ln -s /opt/qemu/bin/qemu-system-x86_64 /usr/local/bin/qemu-system-x86_64; \
-    fi && microdnf clean all
+# /init runs as PID 1 in the VM and sources /etc/amphora-builder.env
+COPY octavia-amphora-image/guest/init /init
+COPY octavia-amphora-image/guest/amphora-builder.env /etc/amphora-builder.env
+RUN chmod 0755 /init
 
-# Assemble the appliance using regular files, not mounts or loop devices.
-FROM emulator AS appliance
-COPY octavia-amphora-image/scripts/run-appliance /usr/local/bin/run-amphora-appliance
-RUN chmod 0755 /usr/local/bin/run-amphora-appliance
+# The kernel and an initramfs that can find the appliance root filesystem by
+# label. Everything else the appliance needs is in this stage's filesystem,
+# which the next stage packs into that root.
 RUN mkdir -p /appliance && \
     kernel=$(find /usr/lib/modules -name vmlinuz | sort -V | tail -1) && \
     test -n "${kernel}" && kver=$(basename "$(dirname "${kernel}")") && \
@@ -212,66 +214,83 @@ RUN mkdir -p /appliance && \
       --modules "base rootfs-block kernel-modules" \
       --add-drivers "virtio_pci virtio_blk ext4" \
       /appliance/initramfs.img "${kver}"
-RUN --mount=from=tooling,src=/,dst=/tooling-root,ro \
+
+# --- Appliance disk stage ---
+# Pack the appliance filesystem into an ext4 image that run-vm.sh boots
+# through a throwaway overlay. mkfs.ext4 -d populates it from a directory,
+# so no loop device or mount is involved.
+FROM build AS appliance
+COPY --from=guest /appliance/ /appliance/
+COPY run-vm.sh /usr/local/bin/run-vm.sh
+RUN chmod 0755 /usr/local/bin/run-vm.sh
+RUN --mount=from=guest,src=/,dst=/guest-root,ro \
     bash -o pipefail -c '\
     mkdir -p /appliance/root && \
-    tar -C /tooling-root -cf - --exclude="./dev/*" --exclude="./proc/*" \
+    tar -C /guest-root -cf - --exclude="./dev/*" --exclude="./proc/*" \
       --exclude="./sys/*" --exclude="./run/*" --exclude="./tmp/*" \
-      --exclude="./var/tmp/*" --exclude="./var/cache/*" . | \
+      --exclude="./var/tmp/*" --exclude="./var/cache/*" \
+      --exclude="./appliance/*" --exclude="./boot/*" . | \
       tar -C /appliance/root -xf - && \
     truncate -s 6G /appliance/root.ext4 && \
-    mkfs.ext4 -q -F -d /appliance/root /appliance/root.ext4 && \
+    mkfs.ext4 -q -F -L dib-root -d /appliance/root /appliance/root.ext4 && \
     rm -rf /appliance/root'
+ENV VM_KERNEL=/appliance/vmlinuz \
+    VM_INITRAMFS=/appliance/initramfs.img \
+    VM_ROOT_IMG=/appliance/root.ext4
 
+# Boot the appliance and run the privileged operations the outer container
+# build cannot perform, without building an image. This is a diagnostic
+# target: it is not an amphora image.
 FROM appliance AS smoke
-RUN AMPHORA_MEMORY=2048 AMPHORA_WORK_DISK=2G run-amphora-appliance --smoke
-
-# First produce a partitioned qcow2 without mounts, loop devices or chroot.
-FROM appliance AS source
-COPY --from=os_source /tmp/os-source-id /tmp/os-source-id
-COPY octavia-amphora-image/scripts/make-source-image /usr/local/bin/make-amphora-source-image
-ARG AMPHORA_SOURCE_SIZE=4G
-RUN --mount=from=os_source,src=/,dst=/os-source,ro \
-    bash /usr/local/bin/make-amphora-source-image /os-source /build/centos-source.qcow2
+RUN mkdir -p /vmdata && touch /vmdata/.smoke && \
+    VM_MEMORY=2048 VM_OUT_KB=2097152 VM_CMDLINE_EXTRA=amphora.smoke \
+    VM_ARTIFACTS=amphora-x64-haproxy.qcow2 \
+    /usr/local/bin/run-vm.sh
 
 # Optional independently exportable input image (not a bootable amphora).
 FROM ${BASE_IMAGE} AS source-image
 ENV SRC_DIR=/build DEST_DIR=/target CHECKSUM_FILE=centos-source.sha256
 COPY copy_out.sh /copy_out.sh
-COPY --from=source /build/centos-source.qcow2 /build/
+COPY --from=build /build/centos-source.qcow2 /build/
 WORKDIR /build
 RUN chmod 0755 /copy_out.sh && sha256sum centos-source.qcow2 > "${CHECKSUM_FILE}"
 ENTRYPOINT ["/copy_out.sh"]
 
-# Transport the source qcow2, the elements and the target wheels on a
-# separate read-only disk, not in the appliance RAM or its build-tool root.
-# Everything the guest is allowed to consume is on this disk.
-FROM source AS inputs
-COPY octavia-amphora-image/elements/ /source-input/elements/
-COPY --from=target_wheels /target-wheels/ /source-input/wheels/
-RUN cp /build/centos-source.qcow2 /source-input/centos-source.qcow2 && \
-    size=$(du -sk /source-input | cut -f1) && \
-    truncate -s "$((size + 131072))K" /appliance/source-image.ext4 && \
-    mkfs.ext4 -q -F -d /source-input /appliance/source-image.ext4
+# --- VM build stage ---
+# Boot the appliance and build the amphora image inside it. The resulting
+# qcow2 is left in /build for the packaging stage.
+FROM appliance AS runner
+WORKDIR /
 
-FROM appliance AS build
-COPY --from=inputs /appliance/source-image.ext4 /appliance/source-image.ext4
+# Build inputs attached to the VM as a read-only virtio disk. These are kept
+# out of the appliance so that it stays the same for every build, and so
+# that everything the guest may consume is in one place.
+RUN mkdir -p /vmdata && mv /build/centos-source.qcow2 /vmdata/centos-source.qcow2
+COPY --from=target_wheels /target-wheels/ /vmdata/wheels/
+COPY octavia-amphora-image/elements/ /vmdata/elements/
+
 ARG IMAGE_NAME=amphora-x64-haproxy
-ARG AMPHORA_MEMORY=4096
-ARG AMPHORA_CPUS=2
-ARG AMPHORA_WORK_DISK=32G
-ARG AMPHORA_TIMEOUT=6h
-ARG AMPHORA_IMAGE_SIZE=3
-WORKDIR /build
-RUN AMPHORA_BUILD_METHOD=source-image AMPHORA_OFFLINE_RPMS=1 run-amphora-appliance
+ARG VM_CPUS=2
+ARG VM_MEMORY=4096
+ARG VM_TIMEOUT=21600
+# The guest builds and converts the image on the output disk, so it needs
+# considerably more room than run-vm.sh's data-disk based default.
+ARG VM_OUT_KB=33554432
+ENV VM_CPUS=${VM_CPUS} \
+    VM_MEMORY=${VM_MEMORY} \
+    VM_TIMEOUT=${VM_TIMEOUT} \
+    VM_OUT_KB=${VM_OUT_KB} \
+    VM_ARTIFACTS="${IMAGE_NAME}.qcow2"
+RUN /usr/local/bin/run-vm.sh
 
+# --- Packaging stage: fetch from the VM build and add copy-out script ---
 FROM ${BASE_IMAGE}
 LABEL summary="Octavia amphora image from openstack-base" \
       io.k8s.description="OpenStack base source-image-based Octavia amphora qcow2"
 ARG IMAGE_NAME=amphora-x64-haproxy
 ENV SRC_DIR=/build DEST_DIR=/target CHECKSUM_FILE=${IMAGE_NAME}.sha256
 COPY copy_out.sh /copy_out.sh
-COPY --from=build /build/${IMAGE_NAME}.qcow2 /build/
+COPY --from=runner /build/${IMAGE_NAME}.qcow2 /build/
 WORKDIR /build
 RUN chmod 0755 /copy_out.sh && sha256sum "${IMAGE_NAME}.qcow2" > "${CHECKSUM_FILE}"
 ENTRYPOINT ["/copy_out.sh"]

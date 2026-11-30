@@ -142,33 +142,42 @@ threads, outbound package/source access, at least 4 GiB **guest** RAM plus QEMU
 and builder overhead, and substantial writable disk space. TCG is slower than
 KVM; CPU/memory/time quotas can still prevent a build in a restricted CI job.
 
-The stages are:
+The stages follow the EDPM and IPA images, which name them `os_source`,
+`build`, `guest`, `runner` and a packaging stage:
 
-* `os_source`: extend `openstack-base` with baseline packages and a local RPM
-  repository covering the amphora element requests and their dependency closure.
-* `wheels`: build patched DIB and any project overrides, then their constrained
-  dependency wheels.
-* `tooling`: install DIB offline, the pinned Octavia sources, a kernel,
-  and guest build tools; compile the missing `sgdisk` from pinned source.
-* `emulator`: use CentOS's QEMU package if it advertises TCG. Otherwise compile
-  the pinned QEMU checkout with TCG and libslirp, without KVM. QEMU's own wrap
-  files pin its build-time subprojects. `FORCE_SOURCE_QEMU=1` tests this fallback.
-* `appliance`: generate a boot initramfs with dracut, then use `mkfs.ext4 -d`
-  to populate an appliance filesystem from `tooling`, **without mounting it**.
-* `source` / `inputs`: assemble a sanitized, partitioned source qcow2 from
-  `os_source` and transport it and the scoped elements on a read-only disk.
-* `build`: boot that filesystem with `-accel tcg -cpu max`, a private writable
-  root overlay, a work disk, and a read-only configuration disk. All loop,
-  device-mapper, chroot, and mount operations occur inside the VM. Userspace
-  networking needs no TAP device or network-administration capabilities.
+* `os_source`: extend `openstack-base` with the `bindeps.txt` baseline and a
+  local RPM repository covering the whole inventory and its dependency
+  closure.
+* `build`: install the project build dependencies, compile `sgdisk` (not
+  packaged for RHEL 10), build the patched DIB wheels and their constrained
+  dependency closure, and assemble the sanitized, partitioned source qcow2
+  from `os_source` with regular files only.
+* `target_wheels`: build the amphora agent's own Python dependencies under
+  the full amphora constraints, for the guest to install offline.
+* `guest`: starting again from `os_source`, add the appliance build tools,
+  DIB from the wheels, the pinned Octavia checkout, `/init` and its
+  environment file, and generate the appliance kernel and initramfs.
+* `appliance`: pack that filesystem into an ext4 image with `mkfs.ext4 -d`,
+  **without mounting it**, and add `run-vm.sh`.
+* `runner`: collect the source qcow2, the elements and the target wheels
+  into one input directory and run the shared `run-vm.sh`, which turns it
+  into a read-only `dib-data` disk, creates the writable `dib-out` disk,
+  boots the appliance through a throwaway overlay with `-nodefaults -nic
+  none`, and extracts the artifacts with `debugfs`. All loop, device-mapper,
+  chroot and mount operations happen inside the VM.
 * Final stage: package only the extracted amphora qcow2 and checksums.
 
+The amphora image uses the shared `containers/diskimage-builder/run-vm.sh`
+with one addition: `VM_ROOT_IMG` boots an appliance whose root filesystem is
+too large to hold in guest RAM as an initramfs, and `VM_CMDLINE_EXTRA`
+selects the smoke build. Both are generic and documented in that script.
+
 No container filesystem is shared writable with the VM. After QEMU stops,
-`debugfs` reads a guest-written completion status and extracts the artifact
-without mounting the work disk. Missing status, guest errors, QEMU failure,
-timeout, missing output, or failed `qemu-img check` fail the build. Serial output
-streams to the build log. A successful build stage also retains
-`/build/amphora-x64-haproxy.build.log` (not included in the final image).
+`debugfs` reads a guest-written `/status` and extracts the files named by
+`VM_ARTIFACTS` without mounting the output disk. Missing status, guest
+errors, QEMU failure, timeout or a missing artifact fail the build, and the
+guest serial console is streamed into the build log and kept in
+`/build/vm.console.log`.
 
 With sources prepared by `build.sh`, build from the repository root:
 
@@ -181,7 +190,7 @@ podman build \
   containers/diskimage-builder
 ```
 
-Use `--target tooling` to check DIB installation, or `--target smoke` to boot
+Use `--target guest` to check DIB installation, or `--target smoke` to boot
 the appliance and test loop allocation, partitioning, device-mapper, formatting,
 mounting, chroot, qcow2 conversion, and extraction without downloading guest
 RPMs. **The smoke target is not an amphora image.** Full builds use the same
@@ -192,7 +201,7 @@ Offline runner/failure-handling tests can be run from this directory with
 `python3 -m unittest discover -s tests -v`.
 
 The `os_source`, `appliance`, and `source-image` targets pass rootless Podman
-builds. All 38 tests pass with the collected RPM repository mounted into the
+builds. All tests pass with the collected RPM repository mounted into the
 prepared appliance, `--network none`, and `--cap-drop=all`. Package resolution
 also passes against the actual source RPM database with networking disabled;
 the integration tests cover an empty RPM database and missing-package rejection.
@@ -204,8 +213,7 @@ The earlier CentOS-minimal and independent CentOS-source builds supplied the
 following validation results; they are not full-build validation of the current
 `openstack-base` source or revised wheel stages.
 
-Both the packaged and source-built QEMU paths have passed the appliance smoke
-test under rootless Podman with SELinux and the default seccomp policy enabled,
+The appliance smoke target has passed under rootless Podman with SELinux and the default seccomp policy enabled,
 including a repeat run using `podman run --cap-drop=all` with no device mounts.
 A full amphora build has completed under rootless Podman, producing a
 roughly 517 MiB qcow2 (about 1.9 GiB virtual disk); extraction, both SHA256 files,
@@ -219,7 +227,7 @@ installs. A full build of the offline configuration described above has not
 completed yet; any asset the elements expect but the input disk does not
 carry now fails the build instead of being downloaded.
 The resulting disk has also booted through GRUB and the CentOS kernel to a
-serial login prompt and completed cloud-init under source-built QEMU/TCG with
+serial login prompt and completed cloud-init under QEMU/TCG with
 all outer-container capabilities dropped. That boot test used a temporary
 snapshot and no Octavia configuration drive, then deliberately stopped the VM;
 it is not an Octavia controller/agent integration test.
@@ -228,13 +236,16 @@ Build arguments for full builds:
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `AMPHORA_MEMORY` | `4096` | Guest memory in MiB, excluding host/QEMU overhead |
-| `AMPHORA_CPUS` | `2` | Emulated vCPUs |
-| `AMPHORA_WORK_DISK` | `32G` | Sparse work disk capacity, not amphora disk size |
-| `AMPHORA_TIMEOUT` | `6h` | QEMU time limit (`timeout` syntax) |
+| `VM_MEMORY` | `4096` | Guest memory in MiB, excluding host/QEMU overhead |
+| `VM_CPUS` | `2` | Emulated vCPUs |
+| `VM_OUT_KB` | `33554432` | Sparse output disk capacity, not amphora disk size |
+| `VM_TIMEOUT` | `21600` | QEMU time limit in seconds |
 | `IMAGE_NAME` | `amphora-x64-haproxy` | Artifact basename |
 | `AMPHORA_SOURCE_SIZE` | `4G` | Input source disk's virtual capacity |
-| `AMPHORA_IMAGE_SIZE` | `3` | Final amphora disk size in GiB |
+
+The guest's own settings (the image name and `AMPHORA_IMAGE_SIZE`, the final
+amphora disk size in GiB) live in `guest/amphora-builder.env`, as the EDPM
+and IPA images keep theirs in `guest/*-builder.env`.
 
 RPMs are collected from the repositories inherited from `openstack-base`
 during `os_source`; DIB later resolves them from the frozen local repository.
