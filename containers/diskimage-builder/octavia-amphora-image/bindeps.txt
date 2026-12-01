@@ -1,0 +1,121 @@
+# amphora-x64-haproxy package inventory for container-based image builds.
+#
+# This file lists the RPM packages the produced amphora image is built from.
+# Every entry feeds rpms.in.yaml, and therefore the Konflux RPM lockfile,
+# through build.sh, and every entry is collected (with its full dependency
+# closure) into the local repository built in the os_source stage. During
+# the in-VM diskimage-builder run that repository is the only one visible to
+# dnf, so package requests made by the Octavia and diskimage-builder
+# elements are satisfied from the frozen package set.
+#
+# Unlike the EDPM image, only the first section is *installed* into the
+# source filesystem. The source filesystem is the equivalent of a CentOS
+# Stream GenericCloud image, and the Octavia elements install the rest on
+# top of it inside the appliance, as they do in an upstream amphora build.
+# Everything below the "requested by elements" marker is therefore
+# downloaded but not installed; the marker line itself is parsed by the
+# Containerfile, so keep it verbatim.
+#
+# tests/test_rpm_repo.py checks the element requests below against the
+# prepared upstream Octavia/DIB element manifests. Review this file when
+# the pinned sources in sources.txt change.
+
+# === Source filesystem baseline (installed by the os_source stage) ===
+bash
+ca-certificates
+cloud-init
+coreutils
+dracut
+dracut-config-generic
+dracut-network
+gzip
+kernel-core
+kernel-modules
+kernel-modules-core
+NetworkManager
+openssh-server
+passwd
+policycoreutils
+selinux-policy-targeted
+shadow-utils
+sudo
+systemd
+systemd-udev
+tar
+util-linux
+
+# The full package manager: microdnf cannot resolve the element requests
+# that diskimage-builder makes inside the chroot.
+dnf
+
+# === Requested by elements (downloaded only, installed in the appliance) ===
+# Mapped package-installs.yaml/json requests from the pinned Octavia/DIB
+# element sequence (amd64, EL10, source-installed agent, SSH and nftables
+# enabled), including the packages those elements install build-only.
+#
+# Legacy names from the upstream package maps are listed under their EL10
+# equivalents, because an unresolvable name breaks RPM lockfile generation
+# as well as the offline repository: platform-python-devel is python3-devel,
+# python312 is python3, and python3-PyYAML is python3-pyyaml.
+acl
+acpid
+at
+automake
+bash-completion
+cloud-utils-growpart
+cronie
+cryptsetup
+curl
+dbus
+device-mapper-multipath
+ethtool
+gawk
+gcc
+gcc-c++
+gettext
+git-core
+haproxy
+iptables
+iputils
+ipvsadm
+irqbalance
+keepalived
+kernel-devel
+less
+libffi-devel
+logrotate
+lsof
+make
+net-tools
+nftables
+nmap-ncat
+open-vm-tools
+openssh-clients
+openssl-devel
+policycoreutils-python-utils
+psmisc
+python3-devel
+python3-libselinux
+python3-pip
+python3-policycoreutils
+python3-pyyaml
+rng-tools
+rsync
+rsyslog
+selinux-policy
+socat
+sos
+tcpdump
+tmux
+traceroute
+vim-minimal
+which
+
+# Scripted requests: base/install.d/00-baseline-environment,
+# bootloader/finalise.d/50-bootloader (block-device-mbr), yum's early Python
+# bootstrap, and dracut-regenerate's default crypt/lvm modules.
+grub2
+grub2-tools
+iscsi-initiator-utils
+lvm2
+python3

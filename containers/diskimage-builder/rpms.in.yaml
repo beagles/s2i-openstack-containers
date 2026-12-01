@@ -10,89 +10,140 @@ arches:
 
 packages:
   - NetworkManager
+  - acl
+  - acpid
+  - at
   - audit
+  - automake
+  - bash
+  - bash-completion
   - binutils
   - biosdevname
   - bzip2
   - ca-certificates
+  - cargo
   - chrony
+  - cloud-init
+  - cloud-utils-growpart
   - coreutils
+  - cpio
+  - cronie
+  - cryptsetup
   - curl
+  - dbus
+  - device-mapper
   - device-mapper-multipath
   - dhcpcd
   - dmidecode
   - dnf
+  - dnf-plugins-core
   - dosfstools
+  - dracut
+  - dracut-config-generic
+  - dracut-network
   - e2fsprogs
   - efibootmgr
   - efivar
   - ethtool
   - file
+  - findutils
   - fio
   - fio-engine-libaio
   - gawk
   - gcc
+  - gcc-c++
   - gettext
   - git
   - git-core
+  - grub2
+  - grub2-tools
   - guestfs-tools
+  - gzip
+  - haproxy
   - hdparm
   - infiniband-diags
   - ipmitool
   - iproute
+  - iptables
   - iptables-nft
+  - iputils
+  - ipvsadm
   - irqbalance
   - iscsi-initiator-utils
+  - keepalived
   - kernel
   - kernel-core
+  - kernel-devel
   - kernel-modules
   - kernel-modules-core
   - kernel-modules-extra
   - kmod
+  - kpartx
+  - less
   - libffi-devel
   - libselinux-utils
   - libuuid
+  - libuuid-devel
   - linux-firmware
   - lldpad
+  - logrotate
   - lshw
   - lsof
   - lvm2
+  - make
   - mdadm
   - net-tools
+  - nftables
+  - nmap-ncat
   - nvme-cli
+  - open-vm-tools
   - openssh
+  - openssh-clients
   - openssh-server
   - openssl
   - openssl-devel
   - parted
+  - passwd
   - pciutils
   - podman
+  - policycoreutils
   - policycoreutils-python-utils
   - popt
+  - popt-devel
   - procps-ng
   - psmisc
   - python3
   - python3-devel
   - python3-libselinux
+  - python3-pip
   - python3-policycoreutils
   - python3-pyyaml
   - qemu-img
+  - qemu-kvm
   - rng-tools
   - rsync
+  - rsyslog
+  - rust
   - selinux-policy
   - selinux-policy-targeted
   - shadow-utils
   - slirp4netns
   - smartmontools
+  - socat
+  - sos
   - sudo
   - systemd
   - systemd-libs
+  - systemd-udev
   - tar
   - tcpdump
+  - tmux
   - traceroute
   - util-linux
+  - vim-minimal
   - which
   - xfsprogs
   - xorriso
+  - xz
   - yum
   - yum-utils

@@ -1,0 +1,33 @@
+#!/bin/bash
+# dib-lint: disable=safe_sudo
+# All paths passed to sudo are built from $TMP_MOUNT_PATH below.
+# Undo extra-data.d/05-local-repo: restore the distribution repository and
+# dnf configuration and drop the collected RPMs, which are inputs to the
+# build and must not end up in the image.
+#
+# Cleanup runs after finalise, so the bootloader and dracut phases still
+# have the RPMs available.
+
+if [ "${DIB_DEBUG_TRACE:-0}" -gt 0 ]; then
+    set -x
+fi
+set -eu
+set -o pipefail
+
+REPO_DIR="${DIB_AMPHORA_REPO_DIR:-/var/cache/amphora-repo}"
+TARGET_REPOS_DIR="${TMP_MOUNT_PATH}/etc/yum.repos.d"
+DNF_CONF="${TMP_MOUNT_PATH}/etc/dnf/dnf.conf"
+ORIGINAL_CONF="${TMP_MOUNT_PATH}${REPO_DIR}/dnf.conf.original"
+
+if [ -f "${ORIGINAL_CONF}" ]; then
+    sudo cp -p "${ORIGINAL_CONF}" "${DNF_CONF}"
+fi
+
+if [ -d "${TARGET_REPOS_DIR}.amphora-s2i-orig" ]; then
+    sudo rm -rf "${TARGET_REPOS_DIR}"
+    sudo mv -T "${TARGET_REPOS_DIR}.amphora-s2i-orig" "${TARGET_REPOS_DIR}"
+else
+    sudo rm -f "${TARGET_REPOS_DIR}/amphora-local.repo"
+fi
+
+sudo rm -rf "${TMP_MOUNT_PATH}${REPO_DIR}"

@@ -1,0 +1,13 @@
+#!/bin/bash
+# dib-lint: disable=safe_sudo
+# All paths passed to sudo are built from $TMP_MOUNT_PATH below.
+# Undo extra-data.d/50-copy-wheels: the wheels and the constraints file are
+# build inputs and must not end up in the image.
+
+if [ "${DIB_DEBUG_TRACE:-0}" -gt 0 ]; then
+    set -x
+fi
+set -eu
+set -o pipefail
+
+sudo rm -rf "${TMP_MOUNT_PATH}/tmp/wheels" "${TMP_MOUNT_PATH}/tmp/requirements"
