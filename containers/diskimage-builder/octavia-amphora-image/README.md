@@ -117,6 +117,11 @@ Cleanup runs after finalise, so GRUB and dracut still have access to the RPMs.
 It restores the original DNF configuration and removes the local repository
 and its temporary configuration from the final amphora filesystem.
 
+The UBI-based source can enable `dhcpcd.service` by default, unlike CentOS
+Stream. The `amphora-s2i` element disables that standalone service without
+removing the client cloud-init needs. This prevents it from configuring data
+NICs before the Octavia agent moves them into its network namespace.
+
 When updating the pinned sources, review `bindeps.txt`. The test
 suite checks declarative requests using the prepared DIB/Octavia manifests,
 architecture/install-type filters, and both package-mapping layers. Scripted

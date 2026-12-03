@@ -19,6 +19,10 @@ The root filesystem itself comes from the source qcow2 assembled from the
 ``DIB_LOCAL_IMAGE`` (see the scoped ``centos-minimal`` adapter next to this
 element).
 
+The element also disables the standalone ``dhcpcd.service`` to match the
+CentOS Stream default, without removing the DHCP client cloud-init needs.
+The Octavia agent configures data interfaces in its own network namespace.
+
 Environment Variables
 ---------------------
 

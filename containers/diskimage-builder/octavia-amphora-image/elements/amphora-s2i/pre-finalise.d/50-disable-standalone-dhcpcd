@@ -1,0 +1,16 @@
+#!/bin/bash
+# dib-lint: disable=safe_sudo
+set -euo pipefail
+
+# Unlike CentOS Stream, the container source can default to enabling services
+# not covered by a preset. Keep cloud-init's dhcpcd binary, but don't let the
+# standalone daemon configure NICs before Octavia moves them into its namespace.
+preset_dir="${TMP_MOUNT_PATH:?}/etc/systemd/system-preset"
+sudo install -d -m 0755 "${preset_dir}"
+printf '%s\n' 'disable dhcpcd.service' |
+    sudo tee "${preset_dir}/00-amphora-networking.preset" >/dev/null
+
+# Apply the preset to remove any enablement inherited from the source image.
+if [[ -f "${TMP_MOUNT_PATH}/usr/lib/systemd/system/dhcpcd.service" ]]; then
+    sudo systemctl --root="${TMP_MOUNT_PATH}" preset dhcpcd.service
+fi
