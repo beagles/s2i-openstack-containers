@@ -1,2 +1,2 @@
-master upper-constraints https://opendev.org/openstack/requirements.git stable/2026.2 0f4ec11eed11de1891d7bf30a4cd72f7032e411f -
-master ironic https://opendev.org/openstack/ironic.git stable/2026.2 595ceaa0a882e2a25c2c30b22c357e48da5c7877 39.0.1.dev10
+master upper-constraints https://opendev.org/openstack/requirements.git stable/2026.2 cf56881dca9196fe77bb3daeb97e00fb224d5b08 -
+master ironic https://opendev.org/openstack/ironic.git stable/2026.2 3faa4c0cfaa80f8efd44fe62d66cd87b4a65aeb1 39.1.1.dev22

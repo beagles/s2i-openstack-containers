@@ -1,1 +1,1 @@
-master novnc https://github.com/novnc/noVNC.git master b17d04c1a1a926a59f4a04bb866332b429f2ce37 -
+master novnc https://github.com/novnc/noVNC.git master 20549ae8f89572fd1c5625a9bd8cb61beac3cfee -
